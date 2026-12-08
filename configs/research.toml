@@ -1,0 +1,11 @@
+# QuantEdge Research Environment Configuration (Non-Secret Defaults)
+# Secrets must be supplied strictly via environment variables or local `.env`.
+
+environment = "local"
+execution_mode = "research"
+log_level = "INFO"
+log_format = "json"
+default_exchange = "NSE"
+timezone = "Asia/Kolkata"
+data_dir = "data"
+reports_dir = "reports"

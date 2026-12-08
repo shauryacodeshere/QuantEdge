@@ -1,0 +1,36 @@
+"""Core application primitives: configuration, execution modes, and structured logging.
+
+Dependency boundaries:
+- May depend only on the Python standard library and validated config libraries (Pydantic).
+- Must NOT import domain-specific trading, broker, ingestion, or ML modules.
+"""
+
+from quantedge.core.config import (
+    AppSettings,
+    Environment,
+    ExchangeCode,
+    ExecutionMode,
+    LogFormat,
+    LogLevel,
+    load_settings,
+)
+from quantedge.core.exceptions import (
+    ConfigurationError,
+    QuantEdgeError,
+    UnsafeExecutionModeError,
+)
+from quantedge.core.logging import configure_logging
+
+__all__ = [
+    "AppSettings",
+    "ConfigurationError",
+    "Environment",
+    "ExchangeCode",
+    "ExecutionMode",
+    "LogFormat",
+    "LogLevel",
+    "QuantEdgeError",
+    "UnsafeExecutionModeError",
+    "configure_logging",
+    "load_settings",
+]

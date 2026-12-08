@@ -1,0 +1,49 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+*.pyo
+*.pyd
+build/
+dist/
+wheels/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment and secrets (never commit credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Market data, caches, and generated artifacts
+data/*
+!data/.gitkeep
+!data/README.md
+logs/
+*.log
+reports/*
+!reports/.gitkeep
+!reports/README.md
+*.parquet
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# OS and IDE files
+.DS_Store
+.vscode/
+.idea/

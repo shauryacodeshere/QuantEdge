@@ -1,0 +1,63 @@
+[project]
+name = "quantedge"
+version = "0.1.0"
+description = "Production-oriented quantitative research and automated algorithmic trading platform for Indian financial markets."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2.9,<3.0",
+    "pydantic-settings>=2.6,<3.0",
+]
+
+[project.scripts]
+quantedge = "quantedge.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13,<2.0",
+    "pytest>=8.3,<9.0",
+    "ruff>=0.8,<1.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "unit: Fast isolated unit tests",
+    "integration: Integration tests across module boundaries",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "S",
+    "A",
+    "SIM",
+    "RUF",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unreachable = true
+warn_unused_configs = true
+mypy_path = "src"
+packages = ["quantedge"]
