@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 from pathlib import Path
 
@@ -18,7 +19,9 @@ def test_cli_version_outputs_json(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["name"] == "quantedge"
+    assert payload["version"] == "0.2.0"
     assert payload["version"] == __version__
+    assert importlib.metadata.version("quantedge") == "0.2.0"
     assert payload["phase"] == "phase-0-foundation"
 
 
@@ -39,6 +42,7 @@ def test_cli_health_check_succeeds_without_broker_contact(
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["status"] == "ok"
+    assert payload["version"] == "0.2.0"
     assert payload["settings"]["execution_mode"] == "research"
     assert payload["checks"]["broker_connectivity_checked"] is False
     assert payload["checks"]["market_data_verified"] is False

@@ -120,3 +120,28 @@ All significant architectural, data, and safety choices are recorded here. Any p
 - **Alternatives Considered:**
   1. Adding third-party architecture linter frameworks (`import-linter`) — rejected as unnecessary dependency weight in Phase 0.
 - **Consequences:** Zero-dependency CI enforcement of architectural boundaries on every `pytest` run.
+
+---
+
+## ADR-012: Canonical Candle Price Encoding (`Int64 * 10_000` vs `Decimal(18, 4)`)
+- **Status:** Approved in Principle (Phase 1A / Phase 1A.1)
+- **Context:** Bulk historical OHLCV storage requires exact 4-decimal (`0.0001` INR) precision (distinct from `100`-unit paise scaling), DuckDB/Polars interoperability, and low memory pressure on an 8 GB RAM Apple Silicon M2 MacBook Air.
+- **Decision:** Adopt `Int64` scaled by `10,000` (`PRICE_SCALE = 10_000`) as the canonical Parquet/Polars candle price encoding, paired with explicit `PriceInputUnit` (`RAW_INR` vs `SCALED_1E4`), isolated 50-digit `Decimal` context conversions, and `PricePrecisionError` / `PriceOverflowError` guards (never silent truncation), while keeping `Decimal` for monetary accounting (`Order`, `Fill`, `Position`, cash, PnL).
+- **Empirical Evidence (`scripts/benchmark_price_encoding.py`, M2 `arm64`, 8 GB RAM, ZSTD Parquet, 3-run median, 1,000,000 synthetic rows):**
+  - `int64_10000`: construct `0.0202s` (`0.00 MiB` Python heap, `594.08 MiB` RSS), write `0.0498s`, size `20,884,443` bytes (`19.92 MiB`), read `0.0133s`, filtered scan `0.0096s`, Polars group-by agg `0.0187s`, DuckDB agg `0.0140s`, exact round-trip `True`.
+  - `decimal_18_4`: construct `0.0479s` (`152.59 MiB` Python heap, `883.12 MiB` RSS), write `0.0458s`, size `18,304,332` bytes (`17.46 MiB`), read `0.0189s`, filtered scan `0.0126s`, Polars group-by agg `0.0267s`, DuckDB agg `0.0169s`, exact round-trip `True`.
+- **Alternatives Considered:**
+  1. `Arrow/Parquet Decimal(18, 4)` — self-describing in SQL and ~12% smaller ZSTD-compressed on synthetic tick multiples, but doubles uncompressed in-memory price width (16 vs 8 bytes/price), increases construction latency/heap pressure, and runs ~30% slower in Polars aggregations.
+- **Consequences:** Lower memory footprint and faster vectorized scans on 8 GB RAM; consumers running ad-hoc DuckDB SQL must divide by `10000.0` (encapsulated in `storage` query helpers/views).
+
+---
+
+## ADR-013: Phase 1A.1 Correctness, O(N) Bucketing, and Clean Storage Enforcement
+- **Status:** Accepted (Phase 1A.1)
+- **Context:** Independent Phase 1A review identified historical symbol-change gaps, mutable nested `provider_symbols`, `availability_time < bar_close_time` on incomplete aggregations, conflation of shortened session tails with missing-bar incomplete candles, incomplete duplicate/provenance signatures, naive query boundaries in storage, and intermediate bucket-join row multiplication.
+- **Decision:**
+  1. Add time-versioned `symbol` overrides on `InstrumentSpecification`, freeze `provider_symbols` via `MappingProxyType`, and validate registry schema versions.
+  2. Replace the all-buckets date join in `aggregate_1m_candles` with direct `O(N)` session-relative microsecond bucket arithmetic and `Int128` volume sum overflow checks.
+  3. Mark naturally shortened session-ending buckets containing all expected constituent bars as `is_complete=True` with `SHORTENED_SESSION_INTERVAL`; mark missing-bar/incomplete-constituent buckets as `is_complete=False` with `INCOMPLETE_BAR` and `UNKNOWN`/`None` availability; tag mixed-provider buckets as `"MIXED_SOURCES"` + `MIXED_DATA_SOURCE`.
+  4. Require `report.is_clean` in `write_candles_parquet`, reject naive query datetimes, and group DuckDB summaries by `(instrument_id, timeframe, adjustment_status)`.
+- **Consequences:** Eliminates `O(N * B)` memory blowup on 8 GB RAM, enforces zero look-ahead leakage on incomplete bars, and prevents quarantined or mixed-timeframe data corruption.

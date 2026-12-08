@@ -191,3 +191,11 @@ To support NSE cash equities, market indices, futures, and options without futur
 
 5. **Expiry, Exercise & Settlement Lifecycle (`backtesting` & `execution`)**:
    - Both `backtesting` and `execution` process scheduled corporate-action events (splits, bonuses, dividends for equities) and contract lifecycle events (expiry closeout, cash vs physical settlement for NSE F&O) on `event_time` boundaries.
+
+---
+
+## 6. Phase 1A Implementation Layout & Phase 1B Verification Assumptions
+
+- **Implemented in `src/quantedge/market_data/`:** `instruments.py` (versioned `Instrument`/`InstrumentSpecification`), `registry.py` (point-in-time `InstrumentRegistry`, separated from universe membership), `sessions.py` (`Asia/Kolkata` -> UTC `SessionSchedule` & explicit `ExchangeCalendar`), `candles.py` (`CANDLE_POLARS_SCHEMA`, `CANDLE_ARROW_SCHEMA`, `Int64 * 10_000` helpers, boundary `CandleRecord`), `validation.py` (vectorized Polars validator with `REJECT`/`QUARANTINE`/`WARNING`), and `aggregation.py` (session-aware `1m -> 5m/15m/30m/60m/derived-1d`).
+- **Implemented in `src/quantedge/storage/`:** `parquet_poc.py` (atomic ZSTD Parquet writer, Polars predicate-pushdown reader, parameterized DuckDB query/summary proof of concept; full historical warehouse deferred to Phase 1C).
+- **Phase 1B Verification Assumptions:** Exact FYERS bar timestamp convention (bar-open vs bar-close), real historical 1m depth, actual NSE holiday/special-session calendars, historical Nifty 50/500 constituent membership, corporate-action reliability, and API rate limits remain unverified until Phase 1B.

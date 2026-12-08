@@ -14,8 +14,9 @@
 
 ### 1.2 Contract & Schema Tests (`tests/unit/` or `tests/integration/`)
 - Validate every canonical contract in `docs/DATA_CONTRACTS.md` (equities, indices, futures, options):
-  - Reject naive timestamps, `high < low`, negative volumes, `float` leakage where `Decimal` is required, `INDEX` marked tradable, `OPTION` missing strike/expiry/option_type, or invalid `lot_size`.
-  - Verify schema version compatibility and serialization round-trips (Pydantic <-> JSON <-> Parquet/Polars).
+  - Reject naive/non-UTC timestamps, `high < low`, negative volumes, `float` leakage where `Decimal` or scaled `Int64` is required, `INDEX` marked tradable, `OPTION` missing strike/expiry/option_type, or invalid `lot_size`.
+  - Verify point-in-time `InstrumentRegistry` resolution (including historical ticker changes and reuse), immutable `provider_symbols`, ambiguous mapping rejection, deterministic JSON round-trip, `ExchangeCalendar` session boundaries/special sessions, session-aware `1m` aggregation (including `SHORTENED_SESSION_INTERVAL` vs `INCOMPLETE_BAR`, mixed-source tagging, and `:derived_1d` separation), explicit `PriceInputUnit` encoding, clean storage gates, and Parquet/DuckDB round-trips.
+  - Keep performance/encoding benchmarks (`scripts/benchmark_price_encoding.py`, `scripts/benchmark_validation_aggregation.py`) separate from the default `pytest` suite.
 
 ### 1.3 Integration Tests (`tests/integration/`)
 - Verify cross-module workflows using local synthetic/fixture Parquet datasets and DuckDB queries (no live broker calls):

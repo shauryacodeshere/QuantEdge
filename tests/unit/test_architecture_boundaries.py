@@ -46,12 +46,14 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "risk": {"api", "backtesting", "execution", "models", "research", "strategies"},
     "research": {"api", "execution"},
     "backtesting": {"api", "execution"},
+    "storage": {"api", "backtesting", "execution", "models", "research", "risk", "strategies"},
     "execution": {"models", "research", "strategies"},
 }
 
 FORBIDDEN_BROKER_MODULES: dict[str, set[str]] = {
-    "core": {"fyers", "fyers_apiv3"},
-    "market_data": {"fyers", "fyers_apiv3"},
+    "core": {"fyers", "fyers_apiv3", "duckdb", "polars", "pyarrow"},
+    "market_data": {"fyers", "fyers_apiv3", "duckdb"},
+    "storage": {"fyers", "fyers_apiv3"},
     "strategies": {"fyers", "fyers_apiv3"},
     "models": {"fyers", "fyers_apiv3"},
     "research": {"fyers", "fyers_apiv3"},

@@ -26,8 +26,12 @@ To eliminate look-ahead bias and guarantee auditability, QuantEdge separates mar
    - Distinguish **observed** availability (`availability_source = OBSERVED`, captured during live/paper streaming when the message actually arrived) from **estimated** availability (`availability_source = ESTIMATED_RULE`, derived deterministically for historical bars via exchange close + conservative publication delay, or `UNKNOWN` when vendor timing is unverified).
    - Carry explicit `timestamp_provenance` metadata on ingested datasets documenting vendor bar-timestamp convention (e.g., whether vendor returned bar-open IST shifted to bar-close UTC).
 4. **Session-Aware Timeframe Aggregation:**
-   - Resampling `1m` candles into `5m`, `15m`, `30m`, `1h`, or `1d` bars must convert to **`Asia/Kolkata` (IST, UTC+05:30)** at aggregation boundaries and align strictly to NSE regular session windows (`09:15–15:30 IST`, never bridging overnight gaps, holidays, or pre-open/post-close sessions into regular intraday candles).
-   - Aggregated bars inherit `bar_open_time` from the first constituent bar, `bar_close_time` (`event_time`) from the final constituent bar, and `availability_time` from the latest constituent `availability_time`. Incomplete end-of-session bars must set `is_complete = False` or be explicitly tagged.
+   - Resampling `1m` candles into `5m`, `15m`, `30m`, `60m` (`1h` alias), or `1d` bars must convert to **`Asia/Kolkata` (IST, UTC+05:30)** at aggregation boundaries and align strictly to verified session windows (`SessionSchedule` + `ExchangeCalendar`, e.g., `09:15–15:30 IST` regular session or special sessions such as Muhurat trading; never bridging overnight gaps or unverified weekdays).
+   - Aggregated bars inherit session-bucket `bar_open_time` and `bar_close_time` (`event_time == bar_close_time`).
+   - **Complete vs Shortened vs Incomplete Bars:**
+     - A naturally shortened session-ending bucket containing **all** expected constituent 1m bars (e.g., `15:15–15:30 IST` for `60m`, 15 of 15 bars present) is marked **`is_complete = True`** with **`SHORTENED_SESSION_INTERVAL`** and propagates constituent availability conservatively (`max(availability_time)`).
+     - Any bucket missing expected constituent bars or containing an incomplete constituent bar is marked **`is_complete = False`** with **`INCOMPLETE_BAR`** and **`availability_source = UNKNOWN` / `availability_time = None`** (never fabricating availability timestamps).
+   - **Mixed-Source Aggregation:** If constituent bars originate from multiple providers, `source` is set to `"MIXED_SOURCES"` with **`MIXED_DATA_SOURCE`** rather than attributing the bar to a single provider. Derived daily bars attach `DERIVED_FROM_INTRADAY` and a distinct `:derived_1d` source suffix.
 
 ### 1.2 Financial Precision, Storage Encoding & Vectorized Analytics
 
@@ -39,7 +43,7 @@ QuantEdge separates **exact financial accounting** from **vectorized analytical 
 | --- | --- | --- |
 | **Exact Financial Accounting** (`Order`, `Fill`, `Position`, `PortfolioSnapshot`, brokerage, taxes, cash, margin, realized/unrealized PnL) | `Decimal` (constructed from `str` or `int`, never `float`) | Minimum 4 decimal places (`0.0001` INR) internally; tick-aligned on order submission (`ROUND_HALF_UP` or side-conservative rounding); `ROUND_HALF_EVEN` to 2 decimal places (`0.01` INR) only at final cash settlement/reporting. |
 | **Discrete Contract Boundaries** (`Instrument`, `TradingSignal`, `OrderIntent`, `RiskDecision`, `Order`, `Fill`) | Pydantic v2 models with `Decimal` / `int` fields | Strict per-object Pydantic validation (`extra="forbid"`). |
-| **Bulk Historical Market Data Storage** (Parquet / DuckDB analytical tables) | **Phase 1A Benchmark Decision:** Either fixed-point `int64` scaled by `10,000` (four-decimal `1e-4` INR precision, distinct from `100`-unit paise scaling) OR Arrow/Parquet `Decimal(18, 4)` | **Note:** Paise scaling (`100` units per INR) and four-decimal scaling (`10,000` units per INR) are **not interchangeable**—NSE tick/sub-paise calculations and fee accruals require `10,000` (`0.0001` INR) precision. Exact Parquet column encoding (`int64 * 10_000` vs `Decimal(18, 4)`) will be finalized via Phase 1A precision and scan-performance benchmarks. |
+| **Bulk Historical Market Data Storage** (Parquet / DuckDB analytical tables) | **Approved in Principle (ADR-012):** `Int64` fixed-point prices scaled by `10,000` (`1e-4` INR) | Benchmarked on M2 8 GB (`scripts/benchmark_price_encoding.py`): `Int64 * 10_000` uses half the in-memory footprint (8 vs 16 bytes/price), faster construction/Polars aggregation (`0.0187s` vs `0.0267s` at 1M rows), and ~0 Python heap overhead vs `Decimal(18, 4)`. Batch price encoders require explicit `PriceInputUnit` (`RAW_INR` vs `SCALED_1E4`), run inside an isolated 50-digit `Decimal` context, and raise `PricePrecisionError` / `PriceOverflowError` without silent rounding or truncation. |
 | **Vectorized Analytical Calculations** (`features`, `models`, `research` bulk scans) | Polars / NumPy `float64` (finite-checked) or scaled numeric columns | Allowed for rolling indicators, returns, ML features, covariance matrices, and option Greeks where high-throughput vectorized throughput is required. **Avoid per-row Pydantic and Python `Decimal` object overhead** on multi-million-row historical bars; enforce **schema-level and vectorized batch validation** (null checks, `high >= low`, monotonic timestamps, session bounds) in Polars/DuckDB instead. |
 | **Quantities & Lot Sizes** | `int` | Cash equities: integer shares (`>= 1` for orders). Derivatives: integer units divisible by active `lot_size`. |
 
@@ -71,6 +75,7 @@ Represents a cash equity, market index, future, or option.
 | `currency` | `str` | ISO-4217 currency code (`"INR"`). |
 | `is_tradable` | `bool` | `False` for `INDEX` and expired/suspended instruments; `True` for active tradable contracts. |
 | `listing_date` | `date \| None` | First active trading date (prevents survivorship/pre-listing leakage). |
+| `delisting_date` | `date \| None` | Last active trading date when known (prevents post-delisting leakage). |
 | `expiry_date` | `date \| None` | Mandatory for `FUTURE` and `OPTION`; `None` for `EQUITY` and `INDEX`. |
 | `strike_price` | `Decimal \| None` | Mandatory (`> 0`) for `OPTION`; `None` otherwise. |
 | `option_type` | `Enum \| None` | `CALL \| PUT` for `OPTION`; `None` otherwise. |
@@ -79,9 +84,10 @@ Represents a cash equity, market index, future, or option.
 | `lot_size` | `int` | `>= 1` (`1` for NSE CM equities; contract lot size for F&O). |
 | `contract_multiplier` | `Decimal` | Multiplier applied to price * quantity (`Decimal("1")` for standard NSE equity/F&O). |
 | `tick_size` | `Decimal` | Minimum price increment (`> 0`, e.g., `Decimal("0.05")`). |
-| `spec_effective_from` | `date` | Start date this contract specification version is valid (captures historical NSE lot-size/tick-size changes). |
+| `spec_effective_from` | `date` | Start date this contract specification version is valid (captures historical symbol/lot/tick changes). |
 | `spec_effective_to` | `date \| None` | End date of specification version (`None` if currently active). |
-| `provider_symbols` | `dict[str, str]` | Mapping from provider name to vendor symbol (e.g., `{"fyers": "NSE:RELIANCE-EQ"}`). |
+| `symbol` (spec override) | `str \| None` | Optional time-versioned exchange symbol effective during this spec window (`None` inherits `Instrument.symbol`). |
+| `provider_symbols` | `MappingProxyType[str, str]` | Immutable mapping from provider name to vendor symbol (e.g., `{"fyers": "NSE:RELIANCE-EQ"}`). |
 
 **Validation invariants:**
 - `instrument_type == INDEX` => `is_tradable is False` and `settlement_type == NONE`.
@@ -90,30 +96,37 @@ Represents a cash equity, market index, future, or option.
 
 ### 2.2 `MarketCandle`
 
-Canonical OHLCV bar for equities, indices, futures, and options. Bulk historical datasets use vectorized Polars/Parquet schema validation matching these column definitions rather than per-row Python `Decimal` / Pydantic object instantiation.
+Canonical OHLCV bar for equities, indices, futures, and options. Bulk historical datasets use vectorized Polars/Parquet schema validation matching these column definitions (`Int64` scaled by `10,000` provisional canonical price encoding) rather than per-row Python `Decimal` / Pydantic object instantiation.
 
 | Field | Type | Constraints / Semantics |
 | --- | --- | --- |
 | `schema_version` | `str` | `"1.0.0"` |
 | `instrument_id` | `str` | References `Instrument.instrument_id`. |
-| `timeframe` | `Enum` | `1m \| 5m \| 15m \| 30m \| 1h \| 1d` |
+| `timeframe` | `Enum` | `1m \| 5m \| 15m \| 30m \| 60m \| 1d` (`1h` parsed as alias for `60m`) |
 | `bar_open_time` | `datetime (UTC)` | Inclusive start timestamp of the bar interval (`< bar_close_time`). |
 | `bar_close_time` | `datetime (UTC)` | End timestamp of the bar interval (`> bar_open_time`). |
 | `event_time` | `datetime (UTC)` | **Canonical event time strictly equals `bar_close_time`.** |
-| `availability_time` | `datetime (UTC)` | Earliest UTC time bar became observable (`>= bar_close_time`). |
+| `availability_time` | `datetime (UTC) \| None` | Earliest UTC time bar became observable (`>= bar_close_time`); `None` when `availability_source == UNKNOWN`. |
 | `availability_source` | `Enum` | `OBSERVED \| ESTIMATED_RULE \| UNKNOWN` |
+| `ingestion_time` | `datetime (UTC)` | Wall-clock UTC time raw bar was fetched from provider (never confused with historical `availability_time`). |
 | `timestamp_provenance` | `str` | Explicit provenance tag (e.g., `"fyers_bar_open_ist_shifted_to_close_utc"`). |
-| `ingestion_time` | `datetime (UTC)` | Wall-clock UTC time raw bar was fetched from provider. |
-| `processing_time` | `datetime (UTC)` | Wall-clock UTC time bar was validated/persisted. |
-| `open` | `Decimal` (or scaled storage numeric) | `>= 0` |
-| `high` | `Decimal` (or scaled storage numeric) | `>= max(open, close)` |
-| `low` | `Decimal` (or scaled storage numeric) | `<= min(open, close)` and `>= 0` |
-| `close` | `Decimal` (or scaled storage numeric) | `>= 0` |
-| `volume` | `int` | `>= 0` (0 for indices without volume). |
-| `open_interest` | `int \| None` | `>= 0` for `FUTURE`/`OPTION`; `None` for `EQUITY`/`INDEX`. |
-| `adjustment_type` | `Enum` | `RAW \| SPLIT_ADJUSTED \| TOTAL_RETURN` |
-| `source_provider` | `str` | Provenance identifier (e.g., `"fyers"`). |
-| `is_complete` | `bool` | `True` for full closed bars; incomplete bars must never trigger bar-close strategies. |
+| `open` | `Int64` (`1e-4` INR) | `> 0` |
+| `high` | `Int64` (`1e-4` INR) | `>= max(open, close)` |
+| `low` | `Int64` (`1e-4` INR) | `<= min(open, close)` and `> 0` |
+| `close` | `Int64` (`1e-4` INR) | `> 0` |
+| `volume` | `Int64 \| None` | `>= 0` when present; nullable for `INDEX` or unavailable volume. |
+| `source` | `str` | Data source identifier (derived daily bars append `:derived_1d`). |
+| `adjustment_status` | `Enum` | `RAW \| SPLIT_ADJUSTED \| TOTAL_RETURN` |
+| `is_complete` | `bool` | `True` for full closed bars; incomplete bars/tails must set `False`. |
+| `quality_flags` | `list[str]` | Quality flags (`INCOMPLETE_BAR`, `DERIVED_FROM_INTRADAY`, `NULL_VOLUME`, etc.). |
+
+*Note:* Future F&O candles may add optional `open_interest` via an additive `MINOR` schema bump (`1.1.0`) when Phase 7 derivatives ingestion begins.
+
+**Batch Validation Severity Policy (`market_data.validation`):**
+- `REJECT`: Missing/wrong dtypes, non-UTC or non-microsecond timestamps, null required fields, empty/whitespace identifiers or provenance, unsupported `schema_version`, invalid `quality_flags`, invalid enums, `bar_open_time >= bar_close_time`, `event_time != bar_close_time`, inconsistent `availability_time`, non-positive/overflow prices, invalid OHLC relationships, negative volume, unknown `instrument_id`, `DUPLICATE_CONFLICT` (same key differing in OHLCV, `availability_time`, `timestamp_provenance`, `quality_flags`, `source`, `is_complete`, or `schema_version`), invalid timeframe bar duration, or short intraday bar marked complete before session close.
+- `QUARANTINE`: `DUPLICATE_IDENTICAL` (excess exact duplicates differing at most in `ingestion_time`), `OUT_OF_ORDER_TIMESTAMPS`, `OUTSIDE_INSTRUMENT_LIFETIME`, `OUTSIDE_SPECIFICATION_WINDOW`, `UNVERIFIED_OR_NON_TRADING_DATE`, `OUTSIDE_SESSION_BOUNDS`, `MISALIGNED_SESSION_BAR` (checked at microsecond precision).
+- `WARNING`: `MISSING_EXPECTED_BARS` (checked per `(instrument_id, adjustment_status, trading_date)` — never auto-filled or fabricated).
+- **Storage Cleanliness Gate (`storage.parquet_poc`):** `write_candles_parquet` requires `report.is_clean` (rejecting both `REJECT` and `QUARANTINE` rows), supports optional/required `InstrumentRegistry` + `ExchangeCalendar` domain verification, rejects naive `datetime` query boundaries, and groups DuckDB summaries by `(instrument_id, timeframe, adjustment_status)`.
 
 ### 2.3 `MarketEvent` (and Derivatives Extension Fields)
 

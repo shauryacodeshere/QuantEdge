@@ -4,8 +4,8 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-> **Current Status:** Phase 0 (Architecture and Project Foundation).  
-> Default execution mode is `research`. `live` execution is disabled and blocked. No broker connectivity, strategies, backtesting, or data ingestion are implemented in Phase 0.
+> **Current Status:** Phase 1A (Canonical Financial Data Contracts and Validation).  
+> Default execution mode is `research`. `live` execution is disabled and blocked. No external broker connectivity, strategies, backtesting, or live data ingestion are enabled in Phase 1A.
 
 ---
 
