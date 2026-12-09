@@ -118,3 +118,22 @@ Before a strategy can advance past research:
   - Live data feed alignment vs historical bars.
   - Real-time latency, order-state transitions, and slippage realism.
   - Zero look-ahead discrepancies between backtest fills and live paper fills.
+
+---
+
+## 13. Future Research Reference — FYERS Automate (Phase 3 & Phase 4)
+
+During Phases 3 and 4, QuantEdge will review **FYERS Automate** solely as a curated source of candidate strategy hypotheses, feature ideas, and platform risk/execution patterns—never as pre-validated alpha.
+
+Candidate ideas to evaluate:
+- Opening range breakout (ORB) strategies.
+- Gap-up and gap-down patterns.
+- Cross-sectional momentum and Nifty 500 top-gainer strategies.
+- ROC and ATR momentum signals, Money Flow Index (MFI) filters, MACD trend continuation, and linear regression reversal.
+- Volatility and market regime filters.
+- Structured entry/exit rules, execution algorithms, and risk-control mechanisms.
+
+**Mandatory Research Safeguards:**
+- **Zero Profitability Assumption:** No curated or vendor-published strategy may be assumed profitable.
+- **Full Validation Gate:** Every candidate must undergo point-in-time feature construction, realistic NSE transaction-cost and slippage modeling, multiple-testing adjustment (DSR/PSR), walk-forward validation, and one-time untouched holdout evaluation (`Sections 1–12`).
+- **Scope Boundary:** No strategies from FYERS Automate are implemented, scraped, or tested during Phase 1B; derivatives remain deferred until Phase 7.

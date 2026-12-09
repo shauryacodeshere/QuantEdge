@@ -1,6 +1,6 @@
 # QuantEdge — Project Progress Log
 
-- **Current Phase:** Phase 1A.1 — Correctness and Performance Patch *(Version `0.2.0` — Complete)*
+- **Current Phase:** Phase 1B — Provider Abstraction, FYERS Integration & Bounded Live Verification *(Complete, `v0.3.0`)*
 - **Last Updated:** 2026-12-09
 - **Default Execution Mode:** `research` (`live` execution disabled and blocked)
 
@@ -11,42 +11,48 @@
 ### Phase 0 & Phase 0.1 *(Tagged `v0.1.0`)*
 - Established modular-monolith architecture, governance docs, `quantedge.core` (immutable config, unified loading, recursive log sanitization), minimal CLI, and AST boundary tests.
 
-### Phase 1A & Phase 1A.1: Canonical Contracts, Validation & Remediation
-- **Dependencies (`pyproject.toml`, `uv.lock`):** Added `polars`, `numpy`, `duckdb`, and `pyarrow` for Python 3.12 arm64.
-- **Canonical Contracts & Registry (`src/quantedge/market_data/`):**
-  - `instruments.py` & `registry.py`: Versioned `Instrument`, `InstrumentSpecification` (with time-versioned `symbol` overrides and immutable `MappingProxyType` `provider_symbols`), `DerivativeMetadata`, point-in-time `InstrumentRegistry` (ticker change/reuse, overlap detection, schema-versioned deterministic JSON).
-  - `sessions.py`: `Asia/Kolkata` -> UTC `SessionSchedule` and explicit `ExchangeCalendar` (no assumed weekday trading; synthetic holidays and special sessions; `1m`, `5m`, `15m`, `30m`, `60m`, `1d`).
-  - `candles.py`: `CANDLE_POLARS_SCHEMA`, `CANDLE_ARROW_SCHEMA`, `CandleRecord`, `Int64 * 10_000` helpers (`ADR-012` approved in principle) with explicit `PriceInputUnit` (`RAW_INR` vs `SCALED_1E4`), isolated 50-digit `Decimal` context, and overflow/precision guards.
-  - `validation.py`: Vectorized Polars validator (`REJECT`, `QUARANTINE`, `WARNING`) enforcing schema versions, `quality_flags`, non-empty identifiers/provenance, `us`/UTC timestamps, subsecond alignment, multi-timeframe duration rules, spec validity windows, row-identity preservation across joins, `availability_time`/`timestamp_provenance`/`quality_flags` duplicate conflict checks, and per-adjustment missing-bar diagnostics.
-  - `aggregation.py`: Direct `O(N)` session-relative `1m` -> `5m/15m/30m/60m/derived-1d` aggregator (zero bucket-join multiplication), `Int128` volume overflow checks, `SHORTENED_SESSION_INTERVAL` (`is_complete=True` when full) vs `INCOMPLETE_BAR` (`is_complete=False`, `UNKNOWN`/`None` availability), `MIXED_SOURCES` protection, and `DERIVED_FROM_INTRADAY` tagging.
-- **Benchmarks (`scripts/`):**
-  - `benchmark_price_encoding.py`: Benchmarked `int64_10000` (`0.0202s` construct, `0.0133s` read, `0.0187s` Polars agg, `0.0140s` DuckDB agg at 1M rows) vs `decimal_18_4` (`0.0479s` construct, `0.0189s` read, `0.0267s` Polars agg, `0.0169s` DuckDB agg at 1M rows).
-  - `benchmark_validation_aggregation.py`: Benchmarked on 1,012,500 rows (`arm64` 8 GB M2, 3-run median): validation `0.9730s`, `5m` agg `0.9661s`, `60m` agg `0.4111s`, `1d` agg `0.3601s`, partitioned `60m` agg `0.3919s` (`7.77 MiB` Python heap, `1734.30 MiB` cumulative RSS).
-- **Package Release Metadata:** Bumped package version to `0.2.0` across `pyproject.toml`, `quantedge.__version__`, `uv.lock`, and CLI output.
-- **Minimal Storage POC (`src/quantedge/storage/parquet_poc.py`):**
-  - Atomic ZSTD Parquet write requiring `report.is_clean` (plus optional/required full domain validation), naive-datetime rejection on readers, and parameterized DuckDB summary separated by `(instrument_id, timeframe, adjustment_status)`.
+### Phase 1A & Phase 1A.1 *(Tagged `v0.2.0`)*
+- Canonical contracts & registry (`src/quantedge/market_data/`), `Int64 * 10_000` fixed-point encoding (`ADR-012`), `O(N)` session-aware aggregation, vectorized validation, atomic Parquet/DuckDB POC (`src/quantedge/storage/`), and 1M-row benchmarks (`0.9730s` validate, `0.9661s` 5m agg, `0.4111s` 60m agg, `0.3601s` 1d agg).
+
+### Phase 1B (`v0.3.0`): Provider Abstraction, Security Hardening & Bounded FYERS Verification
+- **Dependency (`pyproject.toml`, `uv.lock`):** Added `httpx>=0.27,<1.0` for a minimal, strictly typed read-only REST client (`ADR-014`); bumped package metadata to `0.3.0`.
+- **Configuration & CLI (`core/config.py`, `cli.py`, `.env.example`):**
+  - Added validated FYERS non-secret configuration (`fyers_plan`, `fyers_token_file`, `fyers_api_base_url`, timeouts, retries, max request day limits, optional rate-limit overrides).
+  - Updated CLI phase label to `phase-1b-ingestion-foundation` while keeping `health-check` strictly offline (`broker_connectivity_checked: false`, `market_data_verified: false`).
+  - Added local auth CLI commands: `fyers-auth-url`, `fyers-exchange-auth` (interactive `getpass` hidden redirect input), and `fyers-auth-status`.
+- **Provider-Independent Contracts (`src/quantedge/ingestion/contracts.py`, `exceptions.py`, `http.py`, `rate_limiter.py`):**
+  - Defined `HistoricalDataProvider`, `ProviderSymbolResolver` (`RegistrySymbolResolver` with `resolve_provider_symbol_for_range`), `ProviderCapabilities`, `AuthenticationState`, `HistoricalCandleRequest`, `HistoricalCandleResponse`, `RequestProvenance`, `HttpTransport`, and `MultiWindowRateLimiter` (conservative Standard & Prime defaults).
+- **FYERS Adapter, Auth Security Patch & Empirical Fixes (`fyers_auth.py`, `fyers_client.py`, `fyers_adapter.py`, `probe.py`, `ADR-015`–`ADR-017`):**
+  - Implemented FYERS v3 manual OAuth auth flow (`06:30 IST` daily expiry, `0600` local token storage + `0600` single-use expiring CSRF `state`), read-only `GET /data/history` REST client (`parse_float=Decimal`, backoff + jitter + `Retry-After`, `HTTP 422 / code=-50` -> `InvalidHistoryRequestError`), canonical normalizer (`EQUITY`/`INDEX`, `1m`/`1d`, `AdjustmentStatus.UNVERIFIED`, `1D` midnight-UTC session mapping), and bounded `CoverageProbe` workflow.
+- **Phase 1B.2 Cumulative HTTP Attempt Reconciliation (`2026-12-09`):**
+  - **Network-enabled live HTTP calls to `api-t1.fyers.in`:** **24 / 24** total (`1` Step 1 `RELIANCE 1m` sanity + `22` Step 2 probe matrix + `1` Step 3 `RELIANCE 1m` 364-day depth check; `0` network retries triggered; `20` returned `200 OK`, `4` returned `HTTP 422 / code=-50`).
+  - **Local sandboxed socket-blocked attempts (never reached network):** **25** `ProviderNetworkError: ConnectError` attempts (`1` Step 1 + `23` Step 2 under `max_attempts=23` cap with `max_retries=1` + `1` Step 3).
+- **Empirically Verified Findings vs Remaining Assumptions:**
+  - *Empirically Verified:* Live auth (`AUTHENTICATED`, `200 OK`) across `NSE:RELIANCE-EQ`, `NSE:TCS-EQ`, `NSE:HDFCBANK-EQ`, `NSE:SBIN-EQ`, `NSE:INFY-EQ`, `NSE:NIFTY50-INDEX`; `1m` bar-open UTC timestamps (`09:15 IST = 03:45 UTC`); Dec 2026 `1m` payloads include `15:30–15:39 IST` post-close bars (`385/day` vs `375` regular; quarantined by `ExchangeCalendar`); Dec 2025 `1m` ended at `15:29 IST` (`375/day`); `1d` midnight-UTC epochs (`00:00:00 UTC`) aligned to NSE session bounds (`ADR-017`); `NIFTY50` zero volume normalized to `None` + `NULL_VOLUME`; Standard `1m` lookback cutoff around `365` days (`200 OK` at `364d`, `422 / -50` at `366d`); `1d` depth >= `3` years (`2023-11-09..12-08`); retroactive `1:1` bonus adjustment (`RELIANCE` `2024-10-28`, `HDFCBANK` `2025-08-26`) rounded to `0.01` INR.
+  - *Assumed / Unverified:* Cash-dividend adjustment behavior (`AdjustmentStatus.UNVERIFIED` preserved), unadjusted raw price availability, full-universe >3y `1d` depth, Prime `1m` depth beyond 1 year, illiquid mid/small-cap zero-trade intervals, official NSE holiday & special-session feeds, point-in-time Nifty 50/500 constituents & delistings, and FYERS retention/licensing terms.
 
 ---
 
 ## 2. Pending Tasks
 
-- **Phase 1A.1 Complete** — awaiting independent review and owner approval for Phase 1B.
-- **Phase 1B (Next Phase — Do Not Start Without Owner Approval):**
-  - Verify FYERS API historical 1-minute equity & index depth, bar timestamp conventions, rate limits, and corporate-action / NSE calendar alignment.
-  - Design provider-independent `ingestion` port contracts and FYERS/NSE adapter spike.
+- **Phase 1B Complete (`v0.3.0`)** — awaiting owner approval before beginning Phase 1C.
+- **Phase 1C (Pending Owner Approval):** Production historical Parquet/DuckDB warehouse, regular-session (`09:15–15:30 IST`) vs post-close (`15:30–15:39 IST`) ingestion filtering/quarantine policy, persistent cross-process rate-limit quota ledger, verified NSE holiday & Muhurat calendars, dividend/corporate-action verification, delisted instruments, point-in-time Nifty 50/500 constituent ledger, and licensing sign-off.
 
 ---
 
-## 3. Open Blockers & Unresolved Questions
+## 3. Outstanding Limitations & External Requirements
 
-1. **FYERS API Verification (External):** Historical 1-minute equity coverage depth, corporate-action adjustments, expired F&O contract availability, and option-chain history are unverified until Phase 1 testing with owner-supplied credentials.
-2. **Numerical Risk Thresholds:** All numerical limits in `docs/RISK_POLICY.md` are placeholders pending explicit owner sign-off prior to Phase 5/6.
-3. **Corporate Action & Survivorship Data Source:** Need to confirm whether FYERS provides split/bonus/constituent history or whether NSE corporate-action / bhavcopy feeds must be paired as a secondary ingestion adapter in Phase 1.
+1. **Corporate-Action Adjustments:** Split/bonus adjustment is empirically confirmed (`0.01`-INR rounding), whereas cash-dividend adjustment remains unverified (`AdjustmentStatus.UNVERIFIED`) and raw unadjusted equity history is not provided by FYERS.
+2. **Special Trading Sessions & NSE Calendars:** Holiday skips (`2025-08-27`) and reduced-volume Diwali Muhurat trading (`2024-11-01`) were observed in data, but official NSE holiday & special-session schedules remain external Phase 1C dependencies. Regular-session validation also flags recent `15:30–15:39 IST` post-close bars as `OUTSIDE_SESSION_BOUNDS`.
+3. **Historical Constituents & Delisted Instruments:** Verification covered 6 surviving Nifty 50 symbols only; survivorship-free point-in-time Nifty 50/500 membership and delisted symbols remain unimplemented.
+4. **Historical Coverage Depth:** FYERS Standard `1m` history is capped around `365` rolling days (`422 / -50` beyond 1 year), and only 3-year `1d` lookbacks on 4 liquid symbols were tested; full-universe coverage and Prime `1m` depth remain unverified.
+5. **Data Licensing & Operational Auth:** FYERS API v3 retention/storage terms post-subscription and daily manual `06:30 IST` 2FA login requirements for future automated/cloud runs remain unresolved governance items.
+6. **Numerical Risk Thresholds:** All `[OWNER_APPROVAL_REQUIRED]` limits in `docs/RISK_POLICY.md` remain pending.
 
 ---
 
 ## 4. Next Recommended Action
 
-1. Review Phase 0 deliverables, documentation, and verification results.
-2. Approve initial Git commit of Phase 0 foundation (if desired).
-3. Authorize Phase 1 kickoff: implement `market_data` domain contracts and run a read-only FYERS historical data coverage evaluation.
+1. Review Phase 1B finalization, `v0.3.0` metadata, Git status, and proposed commit message.
+2. Approve and commit/tag Phase 1B (`v0.3.0`) if satisfied.
+3. Authorize Phase 1C implementation and confirm policy for `15:30–15:39 IST` post-close bars, NSE holiday/constituent/corporate-action external sources, and whether >1y `1m` intraday depth is needed.

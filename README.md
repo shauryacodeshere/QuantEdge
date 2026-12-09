@@ -4,8 +4,8 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-> **Current Status:** Phase 1A (Canonical Financial Data Contracts and Validation).  
-> Default execution mode is `research`. `live` execution is disabled and blocked. No external broker connectivity, strategies, backtesting, or live data ingestion are enabled in Phase 1A.
+> **Current Status:** Phase 1B Complete (FYERS Provider Abstraction, Hardened Auth & Bounded Live Verification, `v0.3.0`).  
+> Default execution mode is `research`. `live` execution is disabled and blocked. Bulk historical ingestion, strategies, and backtesting are not yet implemented (Phase 1C+ pending owner approval).
 
 ---
 
@@ -23,13 +23,13 @@ Its primary objective is **robust, risk-adjusted profitability after transaction
 
 - **Language & Tooling**: Python 3.12, `uv`, `pytest`, `ruff`, `mypy` (strict mode)
 - **Validation & Settings**: `pydantic`, `pydantic-settings`
-- **Data & Analytics (Phase 1+)**: `polars`, `numpy`, Apache Parquet, `duckdb`, `pandas` (interop only)
+- **Data & Analytics**: `polars`, `numpy`, Apache Parquet, `duckdb`, `pyarrow`, `httpx`, `pandas` (interop only)
 - **Operational State & UI (Future Phases)**: PostgreSQL, FastAPI, React + TypeScript, Docker
-- **Primary Market Data / Broker Target (Unverified in Phase 0)**: FYERS behind provider/broker-independent ports
+- **Primary Market Data Provider (Phase 1B Verified Foundation)**: FYERS v3 read-only REST integration behind provider-independent `ingestion` ports (24-attempt live probe verified on Standard plan; bulk ingestion pending Phase 1C)
 
 ---
 
-## Quickstart (Phase 0)
+## Quickstart (Phase 1B)
 
 1. Copy the environment template (do not commit `.env`):
 
@@ -50,7 +50,17 @@ Its primary objective is **robust, risk-adjusted profitability after transaction
    uv run quantedge health-check
    ```
 
-4. Run verification checks:
+4. Manual FYERS v3 read-only daily authentication (requires `QUANTEDGE_FYERS_*` in local `.env`):
+
+   ```bash
+   uv run quantedge fyers-auth-status
+   uv run quantedge fyers-auth-url
+   uv run quantedge fyers-exchange-auth
+   ```
+
+   `fyers-exchange-auth` prompts via hidden interactive input (`getpass`) for the full redirected `https://` URL so authorization codes never appear in shell history or process arguments, validates single-use expiring CSRF `state`, and persists the daily token (`0600` file permissions) outside Git.
+
+5. Run verification checks:
 
    ```bash
    uv run pytest

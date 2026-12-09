@@ -50,6 +50,7 @@ class AdjustmentStatus(StrEnum):
     RAW = "RAW"
     SPLIT_ADJUSTED = "SPLIT_ADJUSTED"
     TOTAL_RETURN = "TOTAL_RETURN"
+    UNVERIFIED = "UNVERIFIED"
 
 
 class DataQualityFlag(StrEnum):

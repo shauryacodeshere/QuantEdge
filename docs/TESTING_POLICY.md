@@ -19,10 +19,11 @@
   - Keep performance/encoding benchmarks (`scripts/benchmark_price_encoding.py`, `scripts/benchmark_validation_aggregation.py`) separate from the default `pytest` suite.
 
 ### 1.3 Integration Tests (`tests/integration/`)
-- Verify cross-module workflows using local synthetic/fixture Parquet datasets and DuckDB queries (no live broker calls):
-  - `ingestion` normalization -> `storage` Parquet write -> `market_data` read.
-  - `features` -> `strategies` -> `portfolio` -> `risk` -> `backtesting` pipeline.
-  - Multi-leg `OrderIntent` routing through `risk` to `execution` paper simulator.
+- Verify cross-module workflows using local synthetic/fixture Parquet datasets, DuckDB queries, and deterministic mocked provider transports (zero real network calls or credentials in default CI):
+  - `ingestion` normalization (`FyersHistoricalDataProvider` + `FyersRestClient` over `HttpTransport` mock) -> `market_data` validation (`validate_candles`) -> `storage` Parquet/DuckDB POC.
+  - Auth failures (`-15`, `-16`, `-17`, expired tokens, `0644` permissions), single-use expiring OAuth CSRF `state`, hidden interactive CLI auth exchange (`getpass`) with no argv/log/traceback/header leakage, plan/permission errors (`403`), rate limits (`429` + `Retry-After`), network timeouts, `no_data`, malformed JSON, conflicting duplicates, `AdjustmentStatus.UNVERIFIED` tagging, historical provider-symbol boundary rejection, and Standard/Prime config switches.
+  - `features` -> `strategies` -> `portfolio` -> `risk` -> `backtesting` pipeline (Phase 2+).
+  - Multi-leg `OrderIntent` routing through `risk` to `execution` paper simulator (Phase 6/7+).
 
 ### 1.4 Look-Ahead & Leakage Regression Tests
 - Dedicated tests proving zero future leakage:

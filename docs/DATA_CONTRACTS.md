@@ -116,7 +116,7 @@ Canonical OHLCV bar for equities, indices, futures, and options. Bulk historical
 | `close` | `Int64` (`1e-4` INR) | `> 0` |
 | `volume` | `Int64 \| None` | `>= 0` when present; nullable for `INDEX` or unavailable volume. |
 | `source` | `str` | Data source identifier (derived daily bars append `:derived_1d`). |
-| `adjustment_status` | `Enum` | `RAW \| SPLIT_ADJUSTED \| TOTAL_RETURN` |
+| `adjustment_status` | `Enum` | `RAW \| SPLIT_ADJUSTED \| TOTAL_RETURN \| UNVERIFIED` (`UNVERIFIED` when provider corporate-action adjustment behaviour has not yet been empirically verified) |
 | `is_complete` | `bool` | `True` for full closed bars; incomplete bars/tails must set `False`. |
 | `quality_flags` | `list[str]` | Quality flags (`INCOMPLETE_BAR`, `DERIVED_FROM_INTRADAY`, `NULL_VOLUME`, etc.). |
 
@@ -322,3 +322,23 @@ Reproducibility manifest for every research run, backtest, or model training job
 | `random_seed` | `int` | Fixed seed for stochastic components. |
 | `metrics_summary` | `dict[str, str \| float]` | Cost-adjusted Sharpe, Sortino, max drawdown, trade count, net CAGR, profit factor. |
 | `artifact_paths` | `list[str]` | Relative paths to saved reports/trades (never containing secrets). |
+
+---
+
+## 3. Ingestion Boundary Contracts (`quantedge.ingestion`)
+
+Provider-independent ingestion ports keep external API payloads strictly isolated from `market_data`, `storage`, `strategies`, and `execution`:
+
+- **`HistoricalCandleRequest`:** `instrument_id`, `timeframe` (`1m` or `1d` in Phase 1B.1), UTC-aware `start_time_utc < end_time_utc`.
+- **`RequestProvenance`:** `provider`, `plan` (`standard | prime`), `request_id`, `requested_at_utc`, `received_at_utc`, `range_from_utc`, `range_to_utc`, `provider_symbol`, `raw_record_count`, `http_status`, `timestamp_convention`, and diagnostic `notes`.
+- **`HistoricalCandleResponse`:** Canonical `candles` Polars DataFrame (`CANDLE_POLARS_SCHEMA`), semantic `status` (`OK | NO_DATA | UNAVAILABLE`), `provenance`, and `ValidationReport`.
+- **Precision & Provenance Rules for FYERS Normalization:**
+  - JSON payloads are parsed with `parse_float=Decimal, parse_int=Decimal` before `decimal_to_scaled_int64()` so IEEE-754 float rounding never corrupts prices prior to `Int64 * 10_000` encoding.
+  - `INDEX` candles explicitly set `volume = None` with `NULL_VOLUME` (never inventing index volume).
+  - Historical `availability_time` uses `ESTIMATED_RULE` (`bar_close_time`) or `UNKNOWN` (`None`) — never `ingestion_time`.
+  - `adjustment_status` remains `UNVERIFIED` by default (`AdjustmentStatus.UNVERIFIED`) with explicit provenance notes: Phase 1B.2 empirical probe verified retroactive split/bonus adjustment across Reliance (`2024-10-28` 1:1 bonus) and HDFC Bank (`2025-08-26` 1:1 bonus) rounded to 2 decimal places (`0.01` INR, non-`0.05` tick multiples), while cash-dividend adjustment remains unverified.
+  - **Empirically Verified FYERS Timestamp & Session Behavior (Phase 1B.2, `2026-12-09`):**
+    - `1m` epochs represent **bar-open UTC timestamps** (`09:15:00 IST` = `03:45:00 UTC`).
+    - Recent Dec 2026 `1m` responses emit **385 bars/day** (`09:15–15:29 IST` = 375 regular bars, plus `15:30–15:39 IST` = 10 post-close bars where `15:30` carries closing volume and `15:31–15:39` are flat synthetic `volume=0` / index `volume=None` bars); Dec 2025 `1m` responses emitted 375 bars (`09:15–15:29 IST`). Adapter preserves raw bars and `validate_candles(..., calendar=...)` quarantines post-close bars as `OUTSIDE_SESSION_BOUNDS`.
+    - `1d` epochs arrive at **midnight UTC (`00:00:00 UTC` = `05:30:00 IST`)** on the trading date and are mapped by `FyersHistoricalDataProvider` to verified `ExchangeCalendar` session bounds (or default NSE `09:15–15:30 IST` bounds when unverified) with explicit `timestamp_provenance`.
+    - Standard plan `1m` history enforces a **~365-day rolling depth limit** (returning `HTTP 422, code=-50` at 366 days ago, `200 OK` at 364 days ago), whereas `1d` history succeeded back 3+ years (`2023-11-09` to `2023-12-08`).

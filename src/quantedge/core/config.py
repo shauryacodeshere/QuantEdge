@@ -78,6 +78,13 @@ class ExchangeCode(StrEnum):
     BSE = "BSE"
 
 
+class FyersPlan(StrEnum):
+    """FYERS API subscription tier governing rate-limit policies."""
+
+    STANDARD = "standard"
+    PRIME = "prime"
+
+
 class _TomlDictSettingsSource(PydanticBaseSettingsSource):
     """Settings source supplying parsed TOML defaults below env and dotenv precedence."""
 
@@ -153,10 +160,20 @@ class AppSettings(BaseSettings):
     data_dir: Path = Field(default=Path("data"))
     reports_dir: Path = Field(default=Path("reports"))
 
-    # Future provider/broker credentials (unused in Phase 0; never logged or printed).
+    # FYERS provider / broker configuration (secrets remain SecretStr; never logged).
     fyers_app_id: SecretStr | None = Field(default=None)
     fyers_secret_key: SecretStr | None = Field(default=None)
     fyers_redirect_uri: str | None = Field(default=None)
+    fyers_plan: FyersPlan = Field(default=FyersPlan.STANDARD)
+    fyers_token_file: Path = Field(default=Path("secrets/fyers_token.json"))
+    fyers_api_base_url: str = Field(default="https://api-t1.fyers.in")
+    fyers_request_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
+    fyers_max_retries: int = Field(default=3, ge=0, le=10)
+    fyers_intraday_max_days: int = Field(default=100, ge=1, le=366)
+    fyers_daily_max_days: int = Field(default=366, ge=1, le=3660)
+    fyers_rate_limit_rps: float | None = Field(default=None, gt=0.0)
+    fyers_rate_limit_rpm: int | None = Field(default=None, ge=1)
+    fyers_rate_limit_rpd: int | None = Field(default=None, ge=1)
 
     @classmethod
     def settings_customise_sources(
@@ -242,6 +259,33 @@ class AppSettings(BaseSettings):
             return None
         return value
 
+    @field_validator(
+        "fyers_rate_limit_rps", "fyers_rate_limit_rpm", "fyers_rate_limit_rpd", mode="before"
+    )
+    @classmethod
+    def _blank_rate_override_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip() == "":
+            return None
+        return value
+
+    @field_validator("fyers_api_base_url")
+    @classmethod
+    def _validate_api_base_url(cls, value: str) -> str:
+        cleaned = value.strip().rstrip("/")
+        if not cleaned.startswith("https://"):
+            raise ValueError("fyers_api_base_url must use https://.")
+        return cleaned
+
+    @field_validator("fyers_redirect_uri")
+    @classmethod
+    def _validate_redirect_uri(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned.startswith("https://"):
+            raise ValueError("fyers_redirect_uri must use https://.")
+        return cleaned
+
     def get_secret_values(self) -> tuple[str, ...]:
         """Return non-empty secret strings strictly for log redaction filters."""
         secrets: list[str] = []
@@ -266,6 +310,8 @@ class AppSettings(BaseSettings):
             "fyers_credentials_configured": (
                 self.fyers_app_id is not None and self.fyers_secret_key is not None
             ),
+            "fyers_redirect_uri_configured": self.fyers_redirect_uri is not None,
+            "fyers_plan": self.fyers_plan.value,
         }
 
 

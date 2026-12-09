@@ -38,6 +38,8 @@ _SENSITIVE_KEY_SUBSTRINGS = (
     "private_key",
     "cookie",
     "signature",
+    "appidhash",
+    "app_id_hash",
 )
 _SENSITIVE_KEY_EXACT_TOKENS = frozenset({"auth", "bearer", "sig"})
 

@@ -23,6 +23,7 @@ venv/
 !.env.example
 *.pem
 *.key
+*.token
 secrets/
 
 # Market data, caches, and generated artifacts

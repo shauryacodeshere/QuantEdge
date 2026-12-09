@@ -145,3 +145,54 @@ All significant architectural, data, and safety choices are recorded here. Any p
   3. Mark naturally shortened session-ending buckets containing all expected constituent bars as `is_complete=True` with `SHORTENED_SESSION_INTERVAL`; mark missing-bar/incomplete-constituent buckets as `is_complete=False` with `INCOMPLETE_BAR` and `UNKNOWN`/`None` availability; tag mixed-provider buckets as `"MIXED_SOURCES"` + `MIXED_DATA_SOURCE`.
   4. Require `report.is_clean` in `write_candles_parquet`, reject naive query datetimes, and group DuckDB summaries by `(instrument_id, timeframe, adjustment_status)`.
 - **Consequences:** Eliminates `O(N * B)` memory blowup on 8 GB RAM, enforces zero look-ahead leakage on incomplete bars, and prevents quarantined or mixed-timeframe data corruption.
+
+---
+
+## ADR-014: Minimal Typed REST Client (`httpx`) over Official `fyers-apiv3` SDK
+- **Status:** Accepted (Phase 1B.1)
+- **Context:** Phase 1B.1 requires read-only historical candle retrieval and manual OAuth v3 token exchange for FYERS with strict `mypy` typing, Python 3.12 compatibility, injectable mocked HTTP transport, explicit timeouts, backoff/jitter, secret redaction, and zero trading endpoint exposure.
+- **Decision:** Implement a minimal, read-only REST client (`FyersRestClient` + `FyersAuthService`) over an injectable `HttpTransport` `Protocol` backed by `httpx>=0.27,<1.0`, rather than depending on the `fyers-apiv3` SDK.
+- **Alternatives Considered:**
+  1. Official `fyers-apiv3` SDK — rejected because `FyersModel` bundles order-placement/execution methods (`place_order`, `exit_positions`), pulls extra transitive dependencies (`websocket-client`, `requests`), lacks strict PEP 561 typing, and obscures transport/retry/rate-limit injection.
+- **Consequences:** Minimal dependency footprint (`httpx` only), physically zero order-placement surface area in `ingestion`, deterministic mocked unit/integration tests, and full control over `json.loads(..., parse_float=Decimal)` decimal parsing. Requires monitoring FYERS v3 endpoint changes (documented and isolated to `fyers_auth.py` and `fyers_client.py`).
+
+---
+
+## ADR-015: FYERS v3 Auth Security, Conservative Plan Rate Limits & Direct Decimal Parsing
+- **Status:** Accepted (Phase 1B.1)
+- **Context:** FYERS individual apps require daily interactive 2FA login (`06:30 IST` token expiry), strict `5/50/5,000` (Standard) or `10/500/500,000` (Prime) Data API quotas, and exact 4-decimal price fidelity.
+- **Decision:**
+  1. Implement only the documented manual browser `generate-authcode` + single-use `validate-authcode` flow (with CSRF `state` validation and `SHA-256(app_id:secret_key)`), storing tokens outside Git (`secrets/fyers_token.json`) with `0700` dir / `0600` file permissions and refusing overly permissive files. Never store passwords, PINs, TOTP seeds, or use deprecated refresh flows.
+  2. Enforce conservative multi-window sliding limits (`4/s, 40/m, 4,000/d` Standard; `8/s, 400/m, 400,000/d` Prime) via `MultiWindowRateLimiter` with snapshot hooks for Phase 1C persistence.
+  3. Parse FYERS JSON responses with `parse_float=Decimal` so exact prices encode to `Int64 * 10_000` without binary float drift, and mark FYERS timestamp convention (`BAR_OPEN_EPOCH_UTC`) and `RAW` adjustment status explicitly as unverified until Phase 1B.2 probe.
+- **Consequences:** Safe daily token lifecycle, low risk of HTTP 429 throttling, zero secret leakage in logs/CLI, and clean switch from Standard to Prime via configuration only.
+
+---
+
+## ADR-016: Phase 1B.1 Pre-Auth Hardening (`AdjustmentStatus.UNVERIFIED`, Single-Use OAuth State, Hidden CLI Input, Range Symbol Resolution)
+- **Status:** Accepted (Phase 1B.1 Patch)
+- **Context:** Before executing live read-only FYERS authentication and probes (Phase 1B.2), review identified four correctness and security risks:
+  1. Labeling unverified FYERS history as `AdjustmentStatus.RAW` risked downstream code treating potentially split-adjusted or unverified prices as guaranteed raw prices.
+  2. Passing redirect URLs or `auth_code` via `--redirect-url` / `--code` CLI arguments exposed sensitive credentials to shell history and local process listings (`ps`).
+  3. Generating OAuth `state` transiently without server/client persistence allowed replay, expired-state reuse, or caller-forged `expected_state`.
+  4. Resolving provider symbols only at `request.end_time_utc.date()` could silently fetch wrong historical data when `[start_time_utc, end_time_utc]` crosses an exchange ticker/provider-symbol change.
+- **Decision:**
+  1. Add `AdjustmentStatus.UNVERIFIED = "UNVERIFIED"` as a minimal additive contract extension to `market_data.candles.AdjustmentStatus`, and emit `UNVERIFIED` from `FyersHistoricalDataProvider` until Phase 1B.2 verifies FYERS corporate-action behavior.
+  2. Remove `--redirect-url` and `--code` CLI arguments from `quantedge fyers-exchange-auth`; read the full redirect URL interactively via `getpass.getpass(...)` so secrets never enter argv or shell history, and register extracted codes/URLs with log redaction before token exchange.
+  3. Persist pending OAuth CSRF state adjacent to the token store (`0600` permissions) with a bounded TTL (`600s` default) and atomic single-use consumption in `FyersAuthService.extract_auth_code_from_redirect(...)`, rejecting missing, expired, mismatched, or replayed states.
+  4. Extend `ProviderSymbolResolver` (`resolve_provider_symbol_for_range`) to inspect all specification windows overlapping `[start_date, end_date]` and reject requests whose range crosses a provider-symbol change or contains an unmapped gap.
+- **Consequences:** Unverified data is quarantined semantically (`UNVERIFIED`), OAuth state is single-use and time-bounded, credentials stay out of argv/logs/tracebacks, and historical multi-year queries across corporate ticker renames fail loudly with actionable split guidance rather than returning wrong-symbol candles.
+
+---
+
+## ADR-017: Phase 1B.2 Empirical FYERS Timestamp Alignment & `HTTP 422 / code -50` Classification
+- **Status:** Accepted (Phase 1B.2 Empirical Verification, `2026-12-09`)
+- **Context:** Bounded live-read verification (24 HTTP attempts, Standard plan) revealed two real-data provider mismatches and two structural FYERS properties:
+  1. FYERS `1D` candles use `00:00:00 UTC` (`05:30:00 IST`) epochs on the trading date; adding `+24h` placed daily bars at `05:30 IST .. next-day 05:30 IST`, causing `OUTSIDE_SESSION_BOUNDS` quarantines under `ExchangeCalendar`.
+  2. FYERS rejects `1m` queries older than ~365 days (`2025-12-08` from `2026-12-09`) with `HTTP 422, code=-50`, which `FyersRestClient` previously classified as `ProviderResponseError` rather than `InvalidHistoryRequestError`.
+  3. Recent Dec 2026 `1m` feeds include 10 post-close bars (`15:30–15:39 IST`, flat `volume=0` from `15:31–15:39`), while `1d` equity history is retroactively split/bonus-adjusted (`2024-10-28` Reliance `1:1`, `2025-08-26` HDFC Bank `1:1`) to 2-decimal precision (`0.01` INR).
+- **Decision:**
+  1. Map FYERS `1D` midnight-UTC dates in `FyersHistoricalDataProvider` to verified `ExchangeCalendar` session bounds when present (else default `09:15–15:30 IST` bounds) with explicit `timestamp_provenance` distinguishing calendar-verified vs default bounds.
+  2. Classify `HTTP 422` / `code=-50` as `InvalidHistoryRequestError` in `FyersRestClient._classify_error` without retrying.
+  3. Keep `AdjustmentStatus.UNVERIFIED` until cash-dividend policy is independently verified, and preserve raw `15:30–15:39` bars for explicit `ExchangeCalendar` quarantine (`OUTSIDE_SESSION_BOUNDS`) rather than silent deletion.
+- **Consequences:** Daily FYERS bars validate cleanly against `ExchangeCalendar`, >365d intraday rejections raise actionable request errors without wasting retries, and Phase 1C regular-session filtering policies are explicitly grounded in observed market structure.
