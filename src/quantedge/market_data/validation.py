@@ -528,6 +528,58 @@ def _evaluate_row_masks(
         unique_dates = work["_ist_date"].unique().drop_nulls().to_list()
         cal_df = _build_calendar_lookup_df(calendar, unique_dates)
         work = work.join(cal_df, on="_ist_date", how="left")
+
+        # Identify multi-segment trading dates (e.g., halt resumption / split special sessions).
+        multi_seg_rows: list[dict[str, Any]] = []
+        for trading_date in unique_dates:
+            if not calendar.is_verified_date(trading_date):
+                continue
+            entry = calendar.get_entry(trading_date)
+            if (
+                entry.is_trading_day
+                and entry.session is not None
+                and len(entry.session.segments) > 1
+            ):
+                for seg_open, seg_close in entry.session.segment_bounds_utc(trading_date):
+                    multi_seg_rows.append(
+                        {
+                            "_ist_date": trading_date,
+                            "_seg_open_utc": seg_open,
+                            "_seg_close_utc": seg_close,
+                        }
+                    )
+
+        if multi_seg_rows:
+            seg_df = pl.DataFrame(
+                multi_seg_rows,
+                schema={
+                    "_ist_date": pl.Date(),
+                    "_seg_open_utc": pl.Datetime("us", "UTC"),
+                    "_seg_close_utc": pl.Datetime("us", "UTC"),
+                },
+            )
+            seg_coverage = (
+                work.select(
+                    ["_row_idx", "_ist_date", "bar_open_time", "bar_close_time", "timeframe"]
+                )
+                .join(seg_df, on="_ist_date", how="left")
+                .with_columns(
+                    (
+                        pl.col("_seg_open_utc").is_null()
+                        | (pl.col("timeframe") == Timeframe.D1.value)
+                        | (
+                            (pl.col("bar_open_time") >= pl.col("_seg_open_utc"))
+                            & (pl.col("bar_close_time") <= pl.col("_seg_close_utc"))
+                        )
+                    ).alias("_in_segment")
+                )
+                .group_by("_row_idx")
+                .agg(pl.col("_in_segment").any().alias("_in_any_segment"))
+            )
+            work = work.join(seg_coverage, on="_row_idx", how="left")
+        else:
+            work = work.with_columns(pl.lit(True).alias("_in_any_segment"))
+
         rule_specs.append(
             (
                 "UNVERIFIED_OR_NON_TRADING_DATE",
@@ -544,6 +596,7 @@ def _evaluate_row_masks(
                 & (
                     (pl.col("bar_open_time") < pl.col("_sess_open_utc"))
                     | (pl.col("bar_close_time") > pl.col("_sess_close_utc"))
+                    | (~pl.col("_in_any_segment"))
                 ),
                 "Bar interval falls outside verified trading session bounds.",
             )

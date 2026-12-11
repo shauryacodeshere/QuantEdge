@@ -13,6 +13,7 @@ from quantedge.core.config import (
     FyersPlan,
     LogFormat,
     LogLevel,
+    ParquetCompression,
     load_settings,
 )
 from quantedge.core.exceptions import (
@@ -31,6 +32,7 @@ __all__ = [
     "FyersPlan",
     "LogFormat",
     "LogLevel",
+    "ParquetCompression",
     "QuantEdgeError",
     "UnsafeExecutionModeError",
     "configure_logging",

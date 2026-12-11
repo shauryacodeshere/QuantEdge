@@ -1,0 +1,97 @@
+# QuantEdge — Controlled 20-Trading-Session Historical Ingestion Pilot Specification
+# Phase 1C.5A Preparation Artifact (Real Execution & Archival Strictly Locked)
+#
+# Governance Notice:
+# - Exact date bounds (`start_date_ist`, `end_date_ist`) MUST remain unpopulated or
+#   marked synthetic until verified NSE calendar coverage is imported.
+# - Real FYERS execution (`allow_real_provider_execution`) and archival
+#   (`allow_real_provider_archival`) MUST remain false until explicit owner sign-off
+#   and written FYERS licensing confirmation.
+
+[pilot]
+pilot_name = "fyers_standard_20d_pilot_v1"
+dataset_id = "fyers_nse_pilot_silver"
+dataset_version = "v1"
+compacted_version = "v1_compacted"
+provider = "fyers"
+provider_plan = "standard"
+trading_sessions_target = 20
+timeframes = ["1m", "1d"]
+adjustment_status = "UNVERIFIED"
+post_close_policy = "QUARANTINE_OR_EXCLUDE_POST_CLOSE"
+start_date_ist = ""
+end_date_ist = ""
+max_http_attempts = 200
+rate_limit_per_second = 4
+rate_limit_per_minute = 40
+rate_limit_per_day = 4000
+require_verified_calendar = true
+require_reference_snapshot = true
+require_governance_approval = true
+require_daily_auth_valid = true
+allow_real_provider_execution = false
+allow_real_provider_archival = false
+
+[pilot.abort_conditions]
+abort_on_auth_failure = true
+abort_on_plan_restriction = true
+abort_on_unverified_calendar = true
+abort_on_missing_governance_approval = true
+abort_on_quota_exhaustion = true
+max_consecutive_provider_failures = 3
+max_quarantine_rate_pct = 5.0
+max_unresolved_missing_rate_pct = 5.0
+
+[[pilot.instruments]]
+instrument_id = "NSE:EQ:RELIANCE"
+symbol = "RELIANCE"
+instrument_type = "EQUITY"
+fyers_symbol = "NSE:RELIANCE-EQ"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = true
+
+[[pilot.instruments]]
+instrument_id = "NSE:EQ:TCS"
+symbol = "TCS"
+instrument_type = "EQUITY"
+fyers_symbol = "NSE:TCS-EQ"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = true
+
+[[pilot.instruments]]
+instrument_id = "NSE:EQ:HDFCBANK"
+symbol = "HDFCBANK"
+instrument_type = "EQUITY"
+fyers_symbol = "NSE:HDFCBANK-EQ"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = true
+
+[[pilot.instruments]]
+instrument_id = "NSE:EQ:SBIN"
+symbol = "SBIN"
+instrument_type = "EQUITY"
+fyers_symbol = "NSE:SBIN-EQ"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = true
+
+[[pilot.instruments]]
+instrument_id = "NSE:EQ:INFY"
+symbol = "INFY"
+instrument_type = "EQUITY"
+fyers_symbol = "NSE:INFY-EQ"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = true
+
+[[pilot.instruments]]
+instrument_id = "NSE:IDX:NIFTY50"
+symbol = "NIFTY50"
+instrument_type = "INDEX"
+fyers_symbol = "NSE:NIFTY50-INDEX"
+lot_size = 1
+tick_size = "0.05"
+is_tradable = false

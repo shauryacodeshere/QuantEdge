@@ -196,3 +196,235 @@ All significant architectural, data, and safety choices are recorded here. Any p
   2. Classify `HTTP 422` / `code=-50` as `InvalidHistoryRequestError` in `FyersRestClient._classify_error` without retrying.
   3. Keep `AdjustmentStatus.UNVERIFIED` until cash-dividend policy is independently verified, and preserve raw `15:30–15:39` bars for explicit `ExchangeCalendar` quarantine (`OUTSIDE_SESSION_BOUNDS`) rather than silent deletion.
 - **Consequences:** Daily FYERS bars validate cleanly against `ExchangeCalendar`, >365d intraday rejections raise actionable request errors without wasting retries, and Phase 1C regular-session filtering policies are explicitly grounded in observed market structure.
+
+---
+
+## ADR-018: Phase 1C.1 Historical Warehouse Architecture (Medallion Layers, SQLite Single-Writer Catalog, Bucketed Time Partitioning, Two-Phase Publication)
+- **Status:** Accepted (Phase 1C.1)
+- **Context:** Scaling to `4.7M` (Nifty 50, 1y), `47M` (Nifty 500, 1y), and `236M` (Nifty 500, 5y) one-minute candles on an 8 GB Apple Silicon M2 laptop and future Linux VPS requires bounded memory, catalog-pruned DuckDB queries, zero small-file explosion, crash-recoverable publication across SQLite + filesystem boundaries, and strict snapshot immutability.
+- **Decision:**
+  1. **Medallion Warehouse Layers (`storage.contracts`, `storage.warehouse`):** Separate `bronze/` (raw provider payloads, secret-free), `silver/` (canonical validated candles), `gold/` (derived research tables), `quarantine/` (rejected rows + `.reasons.json` + `recovery/`), and `staging/` (unpublished `.parquet.tmp`).
+  2. **Deterministic Bucketed-Period Partitioning:** Partition intraday datasets by `(dataset_id, dataset_version, timeframe, adjustment_status, IST_YYYY_MM, blake2b(instrument_id) % 16)` and daily datasets by `IST_YYYY` x `1` bucket (sorted internally by `instrument_id, bar_open_time`, `row_group_size=100_000`, `ZSTD`). Index `file_instruments` in SQLite for O(1) exact file pruning per symbol.
+  3. **SQLite (`sqlite3`) Single-Writer Catalog (`schema 1.0.0`):** Use stdlib `sqlite3` with `WAL`, `synchronous=FULL`, `foreign_keys=ON`, `BEGIN IMMEDIATE`, and POSIX `flock` (`catalog.sqlite.catalog.lock`), storing manifests/checksums/quarantine metadata only (zero candle rows).
+  4. **Two-Phase Crash-Recoverable Publication:** Stage -> `fsync` + schema check + SHA-256 -> SQLite `STAGING` manifest -> `os.replace` -> SQLite `COMMITTED` manifest. Interrupted `STAGING` writes with verified published files promote cleanly; orphan/unpublished artifacts isolate non-destructively into `quarantine/recovery/`.
+  5. **Strict Logical vs Version Identity:** Conflicting logical keys within the same `(dataset_id, dataset_version)` fail (`WarehouseConflictError`); provider revisions require a new `dataset_version`.
+- **Alternatives Considered:**
+  1. **Per-instrument monthly Parquet files (`500 * 60 = 30,000` tiny files):** Rejected due to filesystem inode/open overhead and degraded compression/metadata scan latency.
+  2. **Monolithic single monthly Parquet files without instrument bucketing:** Rejected because single-symbol queries would scan all 500 equities unless every file is opened; 16 buckets cut per-query file scan volume ~16x while capping 5-year Nifty 500 at <=960 files (~5–6 MB each).
+  3. **DuckDB/PostgreSQL as embedded warehouse engine from Phase 1C.1:** Rejected because DuckDB tables couple format/upgrades compared to open ZSTD Parquet + lightweight SQLite catalog, and PostgreSQL daemon complexity is unnecessary prior to Phase 8.
+- **Benchmark Evidence (`scripts/benchmark_warehouse.py`, M2 `arm64`, `1,012,500` rows / 50 symbols / 54 days):**
+  - End-to-end `write_silver_candles`: `3.4923s`, `42` files (`24.40 MiB` ZSTD, `594.79 KiB` avg, `6.73x` compression vs `164.27 MiB` in-memory Polars), pure SQLite catalog reg `0.1024s` (`180.0 KiB`), `tracemalloc` heap `12.77 MiB`, RSS `1091.34 MiB`.
+  - Queries: single-instrument (`20,250` rows, `3` files) `0.0208s`; 10-instrument 1-month (`75,000` rows, `5` files) `0.0334s`; full SHA-256 `verify_integrity()` `0.0251s`.
+- **Consequences:** Bounded memory on 8 GB RAM, crash-safe auditability, bit-for-bit versioned reproducibility, and clean handoff for Phase 1C.2 job/rate-limit orchestration. Requires single-writer discipline for concurrent local ingestion workers.
+
+---
+
+## ADR-019: Phase 1C.1 Hardening — Dataset Sealing (`BUILDING`/`SEALED`), Batch Atomicity & Per-Query Integrity
+- **Status:** Accepted (Phase 1C.1 Audit & Hardening)
+- **Context:** Audit of initial Phase 1C.1 code confirmed four correctness risks: (1) existing `dataset_version`s remained silently appendable without explicit `BUILDING` vs `SEALED` immutability; (2) multi-partition `write_silver_candles` committed one partition at a time, risking partial batch visibility on crash; (3) `query_candles` relied solely on `publication_state = 'COMMITTED'` without pre-read file/checksum verification; and (4) `datasets` did not lock `instrument_buckets`/`daily_buckets`, risking mixed bucket layouts on config change.
+- **Decision:**
+  1. Upgrade catalog schema to `1.1.0` adding `datasets.lifecycle_state` (`BUILDING` vs `SEALED`), `health_state` (`HEALTHY` vs `CORRUPTED`), `snapshot_digest`, `instrument_buckets`, `daily_buckets`, `inherits_parent_records = 0`, and `publication_batches`.
+  2. Implement `seal_dataset()`, freezing a dataset with deterministic SHA-256 `snapshot_digest` over sorted manifest metadata and rejecting further writes; enforce `CandleQuery.require_sealed` + report `lifecycle_state` in `QueryResultMetadata`.
+  3. Stage and move all partitions of a `write_silver_candles` call under one `batch_id`, then commit all manifests + `file_instruments` + batch in a single SQLite `BEGIN IMMEDIATE` transaction; recovery abandons incomplete mid-batch crashes holistically.
+  4. Enforce per-query target verification (`IntegrityCheckMode.CHECKSUM` default checks only pruned files, avoiding full-warehouse re-hashing; `FAST_STAT` checks size/existence), refusing `CORRUPTED` or unrecovered `STAGING` datasets fail-closed.
+  5. Record comparative large vs incremental benchmark (`1,012,500` rows): large `42` files (`24.40 MiB`, `4.1036s` publish+seal, `1197.56 MiB` RSS) vs 54 daily incremental writes `756` files (`30.49 MiB`, `10.4884s` publish+seal, `873.23 MiB` RSS) — motivating future Phase 1C.2+ child-version / pre-seal compaction.
+- **Consequences:** True immutable research snapshots, all-or-nothing multi-partition visibility, immediate corruption detection without full-warehouse scans, and safe bucket-config evolution. Single-writer advisory `fcntl.flock` and SQLite WAL require local POSIX storage (unsafe across NFS).
+
+---
+
+## ADR-020: Separate Operational DB (`ingestion_ops.sqlite`), Persistent Cross-Process Quota & Bronze Lineage (Phase 1C.2)
+- **Status:** Accepted (Phase 1C.2)
+- **Context:** Resumable chunked historical ingestion requires atomic multi-process job claiming with leases, persistent retry scheduling, per-request HTTP rate-limit reservation surviving process crashes and clock rollbacks, secret-free Bronze payload archival, and crash-safe Silver reconciliation without coupling `storage` to provider modules or slowing down `catalog.sqlite` publication locks.
+- **Decision:**
+  1. **Dual-SQLite Boundary Separation (`ingestion_ops.sqlite` vs `catalog.sqlite`):** Persist ingestion plans, jobs, attempts, and rate-limit reservations/blocks/clock watermarks in a dedicated SQLite operational DB (`ingestion_ops.sqlite`, schema `1.0.0`) using `WAL` + `BEGIN IMMEDIATE` + `synchronous=FULL`, while evolving `catalog.sqlite` non-destructively (`1.1.0 -> 1.2.0`) only for provider-agnostic `bronze_artifacts` + `publication_batches.bronze_artifact_id` linkage.
+  2. **Deterministic Reconciliation over Distributed 2PC:** Link jobs to warehouse commits via `ingest:<dataset>:<version>:<dedupe_key>`. On restart or lease recovery, `IngestionOrchestrator` reconciles against committed Silver batches before making outbound API calls, avoiding duplicate external requests and duplicate Silver records after `after_silver_commit` crashes.
+  3. **Persistent Sliding-Window Quota with Rollback Protection:** `PersistentSQLiteRateLimiter` reserves slots atomically in SQLite before transport dispatch, keeps `RESERVED_INFLIGHT` and `AMBIGUOUS_NETWORK_ERROR` counted conservatively across crashes, and maintains a monotonic `clock_watermark` so backward wall-clock jumps never expire active rate-limit windows early.
+  4. **Explicit Single-Budget Retry Ownership & Auth Blocking:** Configure HTTP clients with `max_retries=0` under persistent orchestration (or deduct `RequestProvenance.http_attempts` from `job.attempt_count`) so transport and orchestrator retries never multiply; pause expired/invalid sessions to `AUTH_BLOCKED` for manual 2FA refresh (`resume_auth_blocked_jobs`).
+  5. **Revision-Preserving Secret-Free Bronze Archival & Governance Gates:** Key Bronze artifacts by `(request_key, payload_sha256)` so identical replays reuse verified files while provider revisions create distinct immutable artifacts; block real provider ingestion and archival until Phase 1C.3+ governance approval.
+- **Alternatives Considered:**
+  1. Storing job claims and 1-second HTTP rate-limit reservations inside `catalog.sqlite` — rejected due to write-lock contention with Parquet staging locks and unwanted provider/retry coupling inside `storage`.
+  2. Adding Redis/Celery — rejected as unnecessary infrastructure complexity for single-host M2/VPS operation (`ADR-001`).
+- **Consequences:** Zero contention between API quota accounting and Parquet I/O, deterministic cross-process claim and quota safety on local POSIX filesystems, clean offline CLI planning/recovery, and lossless audit lineage from Bronze JSON through Silver Parquet batches. Requires single-host POSIX disk semantics and assumes external third-party FYERS API calls are absent.
+
+---
+
+## ADR-021: Phase 1C.2 Audit Hardening — Quality-Preserving Recovery, Monotonic Lease Fencing, Pre-Dispatch Budgets & Structural Governance (Phase 1C.2 Audit)
+- **Status:** Accepted (Phase 1C.2 Final Correctness Audit)
+- **Context:** Final audit identified four hardening gaps: (1) post-Silver crash reconciliation unconditionally marked committed batches `COMPLETED` even when quarantined rows existed; (2) worker leases lacked a monotonic `lease_token` and active expiry check, risking stale worker mutation after reassignment under the same `worker_id`; (3) outbound `attempt_count` was incremented only at finalization and one-attempt HTTP policy (`client max_retries == 0`) was assumed rather than enforced; and (4) `provider_is_mocked=True` / `is_synthetic_or_mocked=True` defaulted fail-open without inspecting live `HttpxTransport` or clearly distinguishing canonical Decimal JSON from verbatim HTTP wire bytes.
+- **Decision:**
+  1. Attach `write_idempotency_key` to `QuarantineRecord` / `quarantine_events` + `CommittedBatchSummary.quarantine_record` and persist `checkpoint_pre_publish` prior to Silver writes so post-crash reconciliation preserves `PARTIAL_OR_QUALITY_BLOCKED`, counts, quarantine ID, provenance, and Bronze lineage accurately.
+  2. Migrate `ingestion_ops.sqlite` non-destructively (`1.0.0 -> 1.1.0`) adding monotonic `lease_token`; require matching `worker_id`, active non-expired `lease_expires_at_utc`, and `expected_lease_token` on heartbeats, pre-publish checkpoints, and state transitions.
+  3. Allocate outbound attempts durably before dispatch via `record_attempt_dispatched` (`DISPATCHED_INFLIGHT`) and enforce `max_retries == 0` at `IngestionOrchestrator.__init__` and `http_attempts <= 1` at runtime.
+  4. Default `provider_is_mocked=False` and `is_synthetic_or_mocked=False`, fail closed on `ingestion_allow_real_provider_*` in `AppSettings` during Phase 1C.2, structurally reject `HttpxTransport` in `IngestionOrchestrator` even if `provider_is_mocked=True` is passed, enforce `payload_fidelity="CANONICAL_SANITIZED_DECIMAL_JSON"`, and reject raw `float` values inside Bronze `candles`.
+- **Consequences:** Elimination of crash-recovery false-green completions, stale-worker split-brain overwrites, crash-loop budget bypasses, and mocked-flag governance spoofing while keeping `v0.3.0` offline and fail-closed.
+
+---
+
+## ADR-022: Separate Reference Data Repository (`reference_data.sqlite`) & Revisioned Conflict Policy (Phase 1C.3)
+- **Status:** Accepted (Phase 1C.3)
+- **Context:** Historical reference truths (exchange session calendars, corporate actions, historical index constituents, instrument lifecycle events, and external source licensing/governance policies) change slowly, cut across every `dataset_id`/`dataset_version`, require immutable revision histories, and must provide deterministic snapshot hashes for reproducible backtests without contending on `catalog.sqlite` Parquet publication locks or `ingestion_ops.sqlite` API quota leases.
+- **Decision:** Introduce `src/quantedge/reference_data/` backed by a separate single-host SQLite WAL database (`reference_data.sqlite`, schema `1.0.0`), keyed by deterministic `(record_id, revision)` pairs with per-record SHA-256 checksums and idempotent `LocalFixtureBundle` batch tracking. Identical replays skip/no-op idempotently; differing content under the same `(id, revision)` raises `ReferenceConflictError`; revised external circulars append new revision integers while preserving full history; overlapping constituent intervals fail before commit; `create_snapshot()` emits deterministic SHA-256 `ReferenceSnapshot` identifiers (`is_authoritative_research_ready=False` whenever governance remains `UNVERIFIED` or synthetic fixtures exist).
+- **Consequences:** Zero lock contention across warehouse writes and ingestion queues, complete provenance auditability, and reproducible research snapshot references without premature external DB dependencies.
+
+---
+
+## ADR-023: Exact Rational Split/Bonus Adjustments & Blocking Automatic Adjustment on `UNVERIFIED` Series (Phase 1C.3)
+- **Status:** Accepted (Phase 1C.3)
+- **Context:** FYERS Phase 1B.2 verified 1:1 bonus adjustment on two sampled equities (`RELIANCE`, `HDFCBANK`) rounded to `0.01` INR while cash-dividend behavior remained unverified (`AdjustmentStatus.UNVERIFIED`) and raw unadjusted historical prices remain unavailable. Automatic adjustment over unverified series risks silent double adjustment; binary `float` ratios introduce cumulative rounding drift.
+- **Decision:** Keep `RAW_EXECUTION`, `SPLIT_BONUS_ADJUSTED_RESEARCH`, and `TOTAL_RETURN_RESEARCH` strictly separated; compute cumulative split/reverse-split/bonus factors using exact Python `fractions.Fraction` + bounded `Decimal` quantization; reject invented formulas on `RIGHTS`/`MERGER_DEMERGER`/`OTHER_UNSUPPORTED`; block auto-adjustment on `AdjustmentStatus.UNVERIFIED` unless explicitly overridden in diagnostics; and block double adjustment (`SPLIT_ADJUSTED` / `TOTAL_RETURN`).
+- **Consequences:** Zero double-adjustment risk, exact arithmetic precision, explicit protection against unverified FYERS dividend assumptions, and point-in-time safety filtering via `availability_time_utc`.
+
+---
+
+## ADR-024: Pre-Publish Worker Lease Fencing Inside Catalog Single-Writer Lock (Phase 1C.3 Audit Boundary Fix)
+- **Status:** Accepted (Phase 1C.3 Section 11 Audit)
+- **Context:** Review of Phase 1C.2 identified a race window between `checkpoint_pre_publish()` (in `ingestion_ops.sqlite`) and `HistoricalWarehouse.write_silver_candles()` (in `catalog.sqlite`): if Worker 1's lease expired while staging Parquet files and Worker 2 reclaimed the job (`lease_token=2`), Worker 1 would discover staleness only later during `transition_job()`, *after* already moving files to `silver/` and committing a `publication_batches` row.
+- **Decision:** Renew the active fenced lease cleanly immediately prior to `write_silver_candles()` (`renew_lease_for_publication`), pass a provider-agnostic `pre_publish_fence` callback invoked inside `catalog.writer_lock()` immediately before Phase B (`os.replace`) and Phase C (`commit_batch`) so stale/superseded leases fail closed (`InvalidJobTransitionError`) before touching committed Silver paths or manifests, and add a single-host advisory `fcntl.flock` lock around `IngestionOrchestrator` execution (`enforce_single_worker_lock=True`).
+- **Consequences:** Eliminates stale-worker Silver publication races completely on local POSIX hosts without introducing distributed locks or breaking `storage`/`ingestion` module boundaries.
+
+---
+
+## ADR-025: Strict Gate on FYERS Unverified Daily Fallback & Non-Destructive Post-Close Classification (Phase 1C.3)
+- **Status:** Accepted (Phase 1C.3)
+- **Context:** Phase 1B.2 empirically established that FYERS `1m` payloads include `15:30–15:39 IST` post-close bars and `1d` epochs use midnight UTC; silent `SessionSchedule()` fallback when authoritative calendar coverage is absent masks unverified holidays or special sessions.
+- **Decision:** Require verified `ExchangeCalendar` entries when normalizing FYERS `1d` bars (`allow_unverified_daily_fallback=False` default, raising `InvalidHistoryRequestError` on missing coverage and `ProviderResponseError` on verified closed dates, with opt-in diagnostic tagging `UNVERIFIED_CALENDAR_DATE`); preserve all `1m` post-close records verbatim while tagging `POST_CLOSE_SESSION` / `SPECIAL_SESSION_BAR` / `UNKNOWN_SESSION_BAR` and providing `filter_regular_session_candles()` for regular-session research subsets.
+- **Consequences:** Zero silent assumptions over unverified weekdays or holidays while keeping empirical provider payloads auditable.
+
+---
+
+## ADR-026: Bounded-Memory DuckDB Reconciliation & Revisioned JSON Report Store (Phase 1C.4)
+- **Status:** Accepted (Phase 1C.4)
+- **Context:** Reconciling 1M+ historical candles against expected session schedules, quarantine outputs, job records, and reference snapshots on an 8 GB M2 Mac cannot load entire Parquet datasets into Python/Polars frames or duplicate raw rows into SQLite, and must avoid adding unnecessary 4th SQLite database infrastructure while keeping `catalog.sqlite` at `1.2.0`.
+- **Decision:**
+  1. Execute single-pass bounded DuckDB aggregate SQL (`SET memory_limit = '512MB'`) over catalog-verified Silver Parquet paths (`IntegrityCheckMode.FAST_STAT` or `CHECKSUM`) and quarantine Parquet paths grouped by `(instrument_id, ist_date)`, separating in-session quarantine shortfall from out-of-session `POST_CLOSE_SESSION` rows to prevent double-counting.
+  2. Keep `catalog.sqlite` (`1.2.0`), `ingestion_ops.sqlite` (`1.1.0`), and `reference_data.sqlite` (`1.0.0`) unchanged cleanly (adding read-only `WarehouseCatalog.get_dataset_governance()`), and persist lightweight aggregated `DatasetReconciliationReport` artifacts as immutable SHA-256-verified revisions (`rev_NNNN_<report_id>.json` + `manifest_index.json`) under `warehouse_root/gold/quality_reports/<dataset_id>/<dataset_version>/` via atomic `.tmp -> fsync -> os.replace` under advisory `fcntl.flock`.
+- **Benchmark Evidence (`scripts/benchmark_quality_reconciliation.py`, `arm64`, `997,574` rows across `52` symbols / `52` sessions):**
+  - Bounded DuckDB reconciliation runtime `9.5547s`; peak Python heap (`tracemalloc`) during reconciliation `7.05 MiB`; persisted JSON report size `108.86 KiB` (OS `ru_maxrss` high-water mark `1233.81 MiB` reflects preceding 1M-row Polars construction/write in the same process).
+- **Consequences:** Sub-10 MiB Python heap during multi-symbol million-row reconciliation, cryptographic tamper detection, reproducible report revisions linked to `dataset_snapshot_digest` + `reference_snapshot_id`, and zero unnecessary DB sprawl.
+
+---
+
+## ADR-027: Explicit Point-in-Time Revision Lookup & Temporary Suspension Splitting (Phase 1C.4 Audit Fixes)
+- **Status:** Accepted (Phase 1C.4)
+- **Context:** Pre-implementation audit confirmed two Phase 1C.3 gaps: (1) `CorporateActionLedger.query_actions` and `HistoricalConstituentRegistry.constituents_known_as_of` evaluated only `latest_records()` (`max(revision)`), discarding valid earlier revisions (`rev=1`) when a later correction (`rev=2`) had `availability_time_utc > known_as_of_utc`, while `compute_cumulative_price_factor` did not deduplicate multiple revisions per `action_id`; (2) `IngestionPlanner` unconditionally rejected any window crossing `TEMPORARILY_SUSPENDED` dates instead of splitting active segments around temporary halts.
+- **Decision:** Add `records_known_as_of(known_as_of_utc)` on both ledgers plus `ExchangeCalendar.describe_date_as_of()` / `calendar_as_of()` selecting the highest eligible revision `<= cutoff_utc`; deduplicate by `action_id` inside `compute_cumulative_price_factor()`; and set `IngestionPlanner`'s default `SuspensionPolicy.EXCLUDE`, splitting contiguous trading windows around temporary suspensions into `SuspendedIntervalExclusion` metadata while failing loudly if the entire range is suspended or enters `PRE_LISTING`/`DELISTED`/`MERGED_TERMINATED`.
+- **Consequences:** Strictly leak-free point-in-time historical queries under post-event revisions and complete retention of valid pre-/post-suspension market intervals.
+
+---
+
+## ADR-028: Phase 1C.4 Audit Hardening — Exact Interval Timestamp Matching, Composable Readiness & Frozen Job Evidence (Phase 1C.4 Audit)
+- **Status:** Accepted (Phase 1C.4 Final Correctness Audit)
+- **Context:** Final audit identified three hardening gaps: (1) `_scan_silver_aggregates` compared per-day aggregate counts rather than exact `(bar_open_time, bar_close_time)` interval alignment/uniqueness, letting equal-count misaligned, duplicate, or closed-day rows mask missing timestamps; (2) `readiness.py` referenced monolithic `GovernanceStatus.is_authoritative_research_ready` across distinct profiles rather than cleanly separating shared PIT integrity gates from mutually distinct adjustment-mode gates; and (3) persisted reports lacked frozen `IngestionJobEvidenceRecord` state and `readiness_policy_version`.
+- **Decision:**
+  1. Perform exact `(instrument_id, bar_open_us, bar_close_us)` DuckDB schedule matching (`epoch_us`) with `COUNT(DISTINCT open_us)` deduplication, expand discrepant `(instrument_id, ist_date)` buckets via `generate_series` to match exact unfilled quarantine timestamps and emit contiguous `[start_time_utc, end_time_utc)` missing islands (`_scan_discrepancy_intervals`), keeping peak Python heap bounded (`14.18 MiB` at `997,574` rows in `8.8048s`, catching `376` OOS rows including suspended-day contamination).
+  2. Split `readiness.py` cleanly into `_evaluate_exploratory_gates`, `_evaluate_shared_reproducibility_gates`, `_evaluate_shared_pit_integrity_gates`, and purpose-specific adjustment gates (`READINESS_POLICY_VERSION = "1.1.0"`).
+  3. Evolve `DatasetReconciliationReport` (`schema_version = "1.1.0"`) to freeze `readiness_policy_version`, `calendar_as_of_utc`, `lifecycle_as_of_utc`, `quarantine_evidence_ids`, `ingestion_evidence`, and `ingestion_evidence_sha256` inside both the artifact and deterministic `report_id`.
+- **Consequences:** Elimination of count-masking coverage false greens, crisp non-contradictory research gates across all 5 purposes, and complete report immutability against later job-store changes.
+
+---
+
+## ADR-029: Immutable Lineage-Linked Compaction & Non-Transferable Readiness Verification (Phase 1C.5A)
+- **Status:** Accepted (Phase 1C.5A)
+- **Context:** Incremental day-by-day Silver ingestion into 16 hash buckets minimizes ingest RSS but produces hundreds of small Parquet files (e.g., `464` files over `54` days across `50` symbols), slowing DuckDB queries and SHA-256 verification. Mutating or replacing sealed manifests in place would destroy snapshot immutability and reproducibility (`ADR-018`), while blindly reusing an earlier version's `DatasetReconciliationReport` would decouple physical file checksums from readiness provenance.
+- **Decision:**
+  1. Compact only healthy `SEALED` Silver snapshots (verified end-to-end via SHA-256 before reading) into a **new** `destination_version` (`parent_version=source_version`, `inherits_parent_records=False`) using bounded-memory per-group batches (`CompactionPolicyConfig`) and existing two-phase staging/idempotency/recovery mechanics, carrying forward singleton partitions unchanged so every snapshot stays self-contained.
+  2. Seal the destination version **only after** `verify_logical_equivalence()` confirms identical canonical schemas, zero duplicate logical keys, order-independent DuckDB per-instrument digests, and `multiset_diff_row_count == 0` under `EXCEPT ALL`, preserving `GovernanceStatus` & `reference_snapshot_id` verbatim while keeping physical `snapshot_digest` distinct and requiring a fresh `QualityReportStore` run on the compacted version.
+- **Benchmark Evidence (`scripts/benchmark_compaction.py`, `macOS-26.1-arm64`, Python `3.12.14`, `1,012,500` synthetic rows):**
+  - Files reduced `464 -> 48`; total ZSTD size reduced `13,257,347 B -> 9,757,360 B` (`-26.4%`); compaction + logical equivalence elapsed `11.068s`; Python `tracemalloc` peak `15.39 MiB` (process `ru_maxrss` `573.89 -> 897.14 MiB`); single-instrument query `0.0271s -> 0.0165s`; 10-instrument query `0.1313s -> 0.0586s`; per-version SHA-256 verification `0.0817s -> 0.0123s`; `multiset_diff_row_count = 0`.
+- **Consequences:** Sealed historical reproducibility and source immutability remain untouched, interrupted compactions resume idempotently without duplicates, and multi-instrument query & checksum times improve significantly on an 8 GB M2 Mac.
+
+---
+
+## ADR-030: Granular FYERS Governance Checklist & Isolated Mocked Pilot Rehearsal Architecture (Phase 1C.5A)
+- **Status:** Accepted (Phase 1C.5A)
+- **Context:** Real historical market ingestion for the 20-trading-session FYERS Standard pilot (`RELIANCE`, `TCS`, `HDFCBANK`, `SBIN`, `INFY`, `NIFTY50`) remains gated behind pending written FYERS licensing clarifications and verified external calendar/reference imports. Meanwhile, treating `ingestion_allow_real_provider_archival` or `GovernanceStatus` as an undifferentiated boolean risks over-claiming raw price availability, post-subscription retention rights, cloud redistribution, dividend adjustments, or post-close (`15:30–15:39 IST`) semantics.
+- **Decision:**
+  1. Model all 8 licensing/data-semantic questions explicitly via `FyersGovernanceChecklistItem` (`ingestion/pilot.py`), defaulting `verified=False` and requiring `written_reference_id` + `verified_at_utc` before mapping strictly into `GovernanceStatus` and `SourceGovernanceRecord` (`map_fyers_checklist_to_governance()` in `quality/pilot_rehearsal.py` to honor module dependency inversion between `ingestion`, `storage`, and `quality`).
+  2. Externalize non-secret pilot parameters (`configs/pilot_fyers_standard.toml`) and validate all operational & abort gates via `evaluate_pilot_preflight()`, while enabling deterministic end-to-end offline rehearsal (`rehearse_controlled_pilot` & `pilot-rehearse`) using mocked HTTP transport, synthetic 20-day calendars, and compacted+reconciled Silver outputs while real provider execution/archival and `LIVE` mode remain locked.
+- **Consequences:** Zero accidental real API calls, explicit non-ambiguous auditability of each future written FYERS response, and verified end-to-end orchestration + compaction readiness prior to Phase 1C.5B execution.
+
+---
+
+## ADR-031: Streaming DuckDB Chronological Replay, Causal Clock & Lightweight `CandleObservation` DTOs (Phase 2A)
+- **Status:** Accepted (Phase 2A)
+- **Context:** Event-driven historical replay over 1M+ multi-instrument and multi-timeframe candles on an 8 GB M2 Mac cannot load entire Parquet datasets into memory, must prevent per-row Pydantic/Decimal instantiation overhead on hot paths while keeping `Decimal` precision at order-proposal/accounting boundaries (`ADR-012`), and must strictly eliminate close-to-open look-ahead and premature higher-timeframe visibility.
+- **Decision:**
+  1. Stream sealed, integrity-verified Silver Parquet files from DuckDB (`SET memory_limit = '512MB'`, `to_arrow_reader(batch_size=50_000)`) ordered chronologically by `effective_availability_time_utc`, timeframe hierarchy (`1m < 5m < 15m < 30m < 60m < 1d`), `bar_close_time`, `bar_open_time`, and `instrument_id`, grouping all simultaneous events across chunk splits into one `ObservationBatch`.
+  2. Emit immutable `@dataclass(frozen=True, slots=True)` `CandleObservation` objects carrying `Int64 * 10_000` prices (`scaled_int64_to_decimal` on demand) into a bounded `collections.deque(maxlen=max_history_window)` `TimeBoundedStrategyContext`, while keeping Pydantic v2 `BaseModel(frozen=True, extra="forbid")` at boundary contracts (`BacktestConfig`, `TradingSignal`, `OrderIntent`, `ReproducibilityManifest`).
+  3. Enforce monotonic `SimulationClock` ticks (`decision_time_utc >= effective_availability_time_utc >= bar_close_time > bar_open_time`), fail closed on `UNKNOWN` availability unless explicitly relaxed in non-authoritative runs, block `AUTHORITATIVE_BACKTEST` on synthetic datasets, and separate per-execution `run_id`/wall clocks from deterministic `result_fingerprint_sha256`.
+- **Benchmark Evidence (`scripts/benchmark_backtest_replay.py`, `macOS-26.1-arm64`, Python `3.12.14`, `1,012,500` synthetic `1m` rows across `50` symbols × `54` days):**
+  - Replay batch size `50,000`, `max_history_window=500`, `peak_history_buffer_items=25,000`; total runtime `142.21s` (`7,119.8` candles/s with `tracemalloc` active); `tracemalloc` peak `82.07 MiB`; process `ru_maxrss` `538.58 MiB -> 776.31 MiB`; identical deterministic `result_fingerprint_sha256` across distinct `run_id`s (`811201a460804949...`).
+- **Consequences:** Bounded sub-1 GB process memory for 1M+ bar multi-symbol replay, strict compile-time/runtime isolation between `strategies`, `portfolio`, `risk`, and `execution`, and deterministic reproducibility ahead of Phase 2B portfolio accounting & NSE cost modeling.
+
+---
+
+## ADR-032: Separation of Strategy Signals (`TradingSignal`) from Portfolio Proposals (`OrderIntent`) Prior to Risk Gating (Phase 2A)
+- **Status:** Accepted (Phase 2A)
+- **Context:** Phase 2A builds replay and signal infrastructure without premature fill simulation, cash ledgers, or brokerage/STT formulas. Merging signal generation directly with order sizing or execution would violate `AGENTS.md` dependency inversion.
+- **Decision:** Keep pure directional `TradingSignal` / `SignalLeg` contracts in `quantedge.strategies`, define pure `OrderIntent` / `OrderIntentLeg` boundary contracts (`execution_mode != RESEARCH`, `Decimal` notional/margin/max-slippage fields) cleanly in `quantedge.portfolio.contracts` without accounting logic, and add `"portfolio"` dependency rules to `test_architecture_boundaries.py`.
+- **Consequences:** Phase 2B can implement `portfolio` sizing/accounting, `risk` gating, and `backtesting` fill simulation directly against locked contracts without altering `strategies` or `backtesting` replay loops.
+
+---
+
+## ADR-033: Phase 2A Correctness Audit Hardening — Authoritative Quality/Source Gates, Subsecond Ordering & Parameter-Search Scaling Strategy
+- **Status:** Accepted (Phase 2A Final Correctness Audit)
+- **Context:** Audit of Phase 2A revealed three hardening gaps plus parameter-search throughput considerations:
+  1. `AUTHORITATIVE_BACKTEST` did not block `ALLOW_UNVERIFIED_CALENDAR`, `exclude_post_close=False`, `FAST_STAT` checksum skipping, missing/stale/unready `QualityReportStore` evidence, or dirty Git working trees, while `_resolve_git_revision()` could return a stale base commit SHA on an uncommitted tree.
+  2. `TimeBoundedStrategyContext.get_history(..., limit=0)` sliced `[-0:]` (returning the entire deque instead of `()`), and `OrderIntent` checked `earliest_executable_time_utc >= event_time_utc` without enforcing `>= processing_time_utc` for subsecond availability delays (`09:16:00.250` -> `09:16:00.000`).
+  3. Benchmark throughput (~`7,120` candles/s with `tracemalloc`, `142.21s` per `1,012,500`-row 50-symbol replay) makes brute-force multi-parameter grid sweeps over full event-driven DTO replay slow.
+- **Decision:**
+  1. Enforce `AUTHORITATIVE_BACKTEST` fail-closed gates both in `BacktestConfig` and independently inside `validate_replay_dataset_and_files()`, `iter_chronological_batches()`, `_resolve_quality_report_ref()`, and `run_backtest_replay()`: require `CHECKSUM`, verified calendar, `exclude_post_close=True`, `OBSERVED`/`ESTIMATED` availability (always blocking `UNKNOWN`), non-synthetic `GovernanceStatus` with verified licensing/calendar/constituents, matching `QualityReportStore` (`dataset_snapshot_digest`, `reference_snapshot_id`, and `REPRODUCIBLE_BACKTESTING.is_ready == True`), and clean committed Git state (`SourceIdentityRecord`).
+  2. Fix `get_history(..., limit <= 0) -> ()`, enforce `earliest_executable_time_utc >= processing_time_utc >= event_time_utc` on `OrderIntent`, and document explicit boundary ordering `bar_open < bar_close <= availability_time <= decision_time <= earliest_executable_time <= future_fill_time`.
+  3. Record **vectorized strategy screening** (`Polars`/`NumPy` batch scans in future Phase 3 `research`) strictly as a coarse candidate-generation filter; surviving candidates must **always** undergo full event-driven `Strategy -> Portfolio -> Risk -> Fill` backtesting rather than treating vectorized sweeps as a replacement.
+- **Consequences:** Elimination of configuration/source-identity audit bypasses, exact subsecond fill protection, and realistic architectural separation between fast Phase 3 vectorized screening and exact Phase 2 event-driven simulation.
+
+---
+
+## ADR-034: Conservative Causal OHLC Order Simulation Inside `backtesting` Isolated from Live/Paper `execution` (Phase 2B)
+- **Status:** Accepted (Phase 2B)
+- **Context:** Simulating `MARKET`, `LIMIT`, `STOP_MARKET`, and `STOP_LIMIT` cash-equity orders on OHLCV bars requires handling partial fills, `DAY`/`IOC` time-in-force semantics, `Decimal` slippage, shared bar-volume participation caps, and intrabar sequence ambiguity (e.g., stop-loss vs target inside one bar, same-bar stop-limit trigger+limit, same-bar entry+exit round-trips, and opening gaps) without importing future live/paper OMS modules (`src/quantedge/execution/` is guarded against `backtesting` imports per `test_architecture_boundaries.py`) or guessing sub-bar tick order.
+- **Decision:**
+  1. Implement `OrderStateMachine`, `SlippageModel` (`Zero`/`FixedBps`/`TickBased` with `ROUND_CEILING`/`ROUND_FLOOR` tick alignment and `limit_price` clamping), `BarLiquidityAllocator`, and `OhlcExecutionSimulator` cleanly under `src/quantedge/backtesting/`, reusing `portfolio.contracts.OrderIntent` (`STOP_MARKET` + optional `stop_price`) while keeping cash/margin/tax/PnL ledgers separated for future phases.
+  2. Enforce `STRICT_FULL_BAR_AFTER_ELIGIBILITY` (`bar_open_time_utc >= earliest_executable_time_utc`) so subsecond availability delays (e.g. `09:16:00.250`) block fills on the `09:16:00` bar, set `require_limit_cross=True` (`allow_limit_touch_fill=False`) by default, and expose explicit `AmbiguousIntrabarPolicy` modes defaulting to `CONSERVATIVE_ADVERSE_FIRST` (protective stops evaluate before opposing profit targets, intrabar stop-limit triggers defer fill evaluation to subsequent bars, and same-bar entry/exit round-trips are blocked adversarially) alongside `SKIP_AMBIGUOUS` and `OPTIMISTIC_TARGET_FIRST_DIAGNOSTIC` sensitivity comparison modes.
+  3. Block `ExecutionMode != BACKTEST`, unsupported multi-leg `ExecutionAtomicity`, `INDEX`/non-`EQUITY` instruments, suspended dates, invalid ticks/lots, and short selling (`SELL > held_qty`).
+- **Consequences:** Preserves Phase 0–2A architectural boundaries, eliminates optimistic OHLC intrabar backtest illusions, keeps `Decimal` precision end-to-end across fills and slippage, and isolates live OMS implementation cleanly until Phase 6.
+
+---
+
+## ADR-035: Phase 2B Audit Hardening — Inventory Reservations, Protective Exit Coordination, Causal Fill Recognition & Replay Reproducibility
+- **Status:** Accepted (Phase 2B Final Correctness and Integration Audit)
+- **Context:** Auditing Phase 2B surfaced five critical operational risks: (1) independently admitted sell orders could exceed long holdings if unchecked across active orders or if protective stop+target pairs double-liquidated after partial fills; (2) fill recognition and strategy visibility needed explicit separation under delayed candle availability, retroactive `as_of_utc` submissions, and multi-timeframe batches (`1m` + `5m`); (3) repeated candle batches and slipped fill prices exceeding `[bar.low, bar.high]` required explicit fail-closed policies and counters; (4) `OhlcExecutionSimulator` was not yet wired into `run_backtest_replay()` and `result_fingerprint_sha256`; and (5) an empirical ~1M-candle Phase 2B benchmark was needed.
+- **Decision:**
+  1. **Inventory Reservations & Partial Exit Coordination:** Compute live standalone and group reservations directly from non-terminal `OrderStateMachine.order` states (automatically releasing on `cancel`/`expire` and consuming on `fill`), block uncoordinated sells exceeding unreserved holdings when `enforce_sell_inventory_reservation=True`, provide explicit `submit_protective_exit_pair()` strictly for single-instrument `EQUITY` stop+target `SELL` pairs (rejecting general OCO/multi-instrument pairs explicitly), cap fill quantities by live holdings, and auto-cancel exhausted exit remainders when holdings reach `0`.
+  2. **Causal Timing, Multi-Timeframe Safety & Out-of-Range Prices:** Distinguish `created_at_utc` -> `earliest_executable_time_utc` (`>= accepted_at_utc`) -> `fill_time_utc` -> `recognized_at_utc` (`>= effective_availability_time_utc`) -> `visible_to_strategy_at_utc`; process only `execution_timeframe` bars monotonically per `(instrument_id, timeframe)` (`duplicate_bar_skips`); and handle modelled fills outside `[bar.low, bar.high]` explicitly via `OutOfRangeFillPricePolicy` (`ALLOW_AND_RECORD`, `CLAMP_TO_BAR_RANGE`, `REJECT_FILL`).
+  3. **Replay Integration & Governance:** Integrate optional `execution_policy`, `OrderIntentProposer` (`FixedLotSyntheticIntentProposer` test bridge), `ExecutionReport`, `execution_policy_digest`, and `execution_fingerprint_sha256` directly into `run_backtest_replay()` and `result_fingerprint_sha256`, evaluating existing open orders before `strategy.on_market_observation()` at each tick and blocking optimistic diagnostic policies (`OPTIMISTIC_TARGET_FIRST_DIAGNOSTIC`, `allow_limit_touch_fill`, `allow_post_close_execution`, unverified calendars, disabled sell reservations) in `AUTHORITATIVE_BACKTEST`.
+- **Benchmark Evidence (`scripts/benchmark_phase2b_execution.py`, `macOS-26.1-arm64`, Python `3.12.14`, `1,012,500` synthetic `1m` rows × `50` symbols × `54` days):**
+  - *Profiled Replay-Only:* `143.169s` (`7,072.1` candles/s, `82.01 MiB` Python heap).
+  - *Profiled Replay + Execution (`66` orders, `48` fills / `10,400` shares, `26` EOD expiries, `8` liquidity-constrained partials):* `167.074s` (`6,060.2` candles/s, `83.43 MiB` heap).
+  - *Unprofiled Replay + Execution:* **`11.147s`** (**`90,827.9` candles/s**), `846.91 MiB` peak process RSS, identical `execution_fingerprint_sha256` (`213316d580dfed19...`) and `result_fingerprint_sha256` (`3b7f9b42201f138f...`).
+- **Consequences:** Bounded memory (<1 GB RSS) at >90k candles/s unprofiled throughput on M2 Apple Silicon, zero inventory double-liquidation or delayed-fill leakage, and complete Phase 2B auditability ahead of Phase 2C cash/PnL accounting.
+
+---
+
+## ADR-036: Single-Authority Decimal Portfolio Accounting, Atomic Fill Commits & Modular Cost Engine (Phase 2C)
+- **Status:** Accepted (Phase 2C)
+- **Context:** Integrating cash balances, pre-trade buy cash reservations, T+N unsettled delivery proceeds, long-only weighted-average cost basis, pro-rata acquisition fee allocation, effective-dated Indian equity transaction charges, MTM snapshots, and read-only strategy equity context into `run_backtest_replay()` risks creating dual position/inventory truth, float rounding drift, partial state corruption on overrun rejections, slippage double-counting, unverified corporate-action distortions, or hidden `STRATEGY -> PORTFOLIO` dependency leaks.
+- **Decision:**
+  1. **Single Authority & Module Boundaries:** Isolate `CashLedger`, `PositionLedger` (weighted-average internal P&L + preserved immutable `AcquisitionLot`s for future FIFO/tax), effective-dated `TransactionCostEngine`, and `PortfolioAccountant` cleanly inside `quantedge.portfolio` depending strictly on `core` and `market_data`; define read-only `PortfolioView` inside `strategies.contracts` (`core`+`market_data` only); and have `OhlcExecutionSimulator(accountant=...)` delegate live holdings and sell reservations directly to `PortfolioAccountant` rather than maintaining divergent position dictionaries.
+  2. **INR Fixed-Precision Atomic Fills & Non-Double-Counted Slippage:** Quantize all monetary amounts via INR paise (`Decimal("0.01")`, `ROUND_HALF_UP`), capture adverse slippage solely inside `execution_price` + informational `slippage_attribution_inr` (never deducting slippage a second time from cash), reserve estimated purchase consideration + slippage/fee cushions before buy admission, enforce non-negative available cash and `CashOverrunFillPolicy` (`REJECT_FILL` vs `REDUCE_QUANTITY_TO_AVAILABLE`), and execute fill accounting via snapshot/restore atomic boundaries covering `TransactionCostEngine`, `CashLedger`, `PositionLedger`, and `BarLiquidityAllocator` together.
+  3. **Explicit Causality, Cost & Corporate-Action Gates:** Order every simulation tick through the 8-step Section 11 pipeline so `StrategyContext.portfolio_snapshot` exposes strictly `as_of_utc <= current_time_utc` state updated after fills/MTM; enforce `FeeSourceStatus.VERIFIED`, `AdjustmentStatus.RAW`, and `T_PLUS_1_RESTRICTED`/`PARTIAL_IMMEDIATE_80PCT` inside `AUTHORITATIVE_BACKTEST`; tag synthetic NSE fee presets explicitly as `SYNTHETIC_TEST`; block open-position cross-`ex_date` runs on unsupported corporate actions (`UnsupportedCorporateActionError`); and fold `AccountingPolicy`/`PositionSizingPolicy`/`EffectiveFeeSchedule` + `AccountingReport` into `result_fingerprint_sha256` with bounded `deque` snapshot streaming.
+- **Benchmark Evidence (`scripts/benchmark_phase2b_vs_phase2c.py`, `macOS-26.1-arm64`, Python `3.12.14`, `1,012,500` `1m` rows × `50` symbols × `54` days, `993` signals, `986` orders, `973` fills):**
+  - *Profiled Replay + Execution Baseline:* `180.589s` (`5,606.6` candles/s, `91.16 MiB` Python heap).
+  - *Profiled Replay + Execution + Portfolio Accounting:* `206.238s` (`4,909.4` candles/s, `105.2 MiB` heap; `20,252` MTM snapshots, `2,991` cash entries, `1,470` position entries, `974` reconciliation checks).
+  - *Unprofiled Replay + Execution + Portfolio Accounting:* **`15.975s`** (**`63,379.4` candles/s**), `709.97 MiB` peak process RSS, identical `accounting_fingerprint_sha256` (`2a71ad1f04e6e306...`) and `result_fingerprint_sha256` (`4b17888c9d707d32...`).
+- **Consequences:** Zero double truth, exact paisa reconciliation across 1M+ bars in ~16s unprofiled on M2 Apple Silicon, complete isolation between simplified research settlement/intraday EOD mechanics and live broker settlement, and a clean handoff to Phase 2D analytics (`Sharpe`/`Sortino`/`CAGR`/drawdowns) and Phase 5 independent `risk` gating.
+
+## ADR-037 — Phase 2C accounting audit
+
+A fill commits its order transition, fill identifier, liquidity consumption, cash and inventory movements, transaction charges and order audit events together. An ordinary affordability or inventory rejection can leave the order open. Unexpected failures roll back the fill and terminate the replay. Restart a failed replay from the original inputs.
+
+Settlement evidence includes policy dates, a source document and an independently verified clearing calendar. Delivery proceeds mature by tranche. Synthetic exploratory runs without a clearing calendar count one step per observed trading-day advance. The 80% immediate mode and T+1 restrictions are explicit assumptions for the chosen window.
+
+Intraday liquidation submits an ordinary sell after the configured pre-close cutoff. It must fill on an eligible subsequent bar with sufficient liquidity. Outstanding intraday inventory fails the run at session end regardless of the portfolio default. Overnight conversion and historical fee recomputation remain unsupported.
+
+Persisted accounting runs write a complete, ordered Parquet history alongside the JSON report. The bounded JSON preview supports inspection. Consumers needing every observation must call replay with `persist_run=True` and exhaust `BacktestRunStore.load_equity_history` to verify the logical checksum. Pre-audit runs without a complete artifact require a replay for analytics. Accounting fingerprints incorporate supplied clearing-calendar and corporate-action evidence. Existing saved fingerprints retain their original meaning.

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -112,6 +113,7 @@ class RequestProvenance(BaseModel):
     provider_symbol: str = Field(min_length=1)
     raw_record_count: int = Field(ge=0)
     http_status: int = Field(ge=100, le=599)
+    http_attempts: int = Field(default=1, ge=1)
     timestamp_convention: str = Field(min_length=1)
     notes: tuple[str, ...] = Field(default=())
 
@@ -124,6 +126,7 @@ class HistoricalCandleResponse:
     status: ResponseStatus
     provenance: RequestProvenance
     validation_report: ValidationReport
+    sanitized_raw_payload: Mapping[str, Any] | None = None
 
 
 @runtime_checkable

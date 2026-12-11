@@ -40,6 +40,9 @@ reports/*
 *.duckdb.wal
 *.db
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.catalog.lock
 
 # Notebooks checkpoints
 .ipynb_checkpoints/

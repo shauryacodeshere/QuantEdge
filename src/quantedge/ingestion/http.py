@@ -40,6 +40,8 @@ class HttpTransport(Protocol):
 class HttpxTransport:
     """Production `HttpTransport` backed by `httpx.Client` with TLS verification enabled."""
 
+    is_real_network_transport: bool = True
+
     def __init__(self, *, client: httpx.Client | None = None) -> None:
         self._owns_client = client is None
         self._client = (

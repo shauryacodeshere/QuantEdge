@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Mapping
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
@@ -22,7 +22,7 @@ from pydantic import (
 
 from quantedge.market_data.exceptions import InstrumentNotFoundError
 
-SUPPORTED_INSTRUMENT_SCHEMA_VERSIONS = frozenset({"1.0.0"})
+SUPPORTED_INSTRUMENT_SCHEMA_VERSIONS = frozenset({"1.0.0", "1.1.0"})
 
 
 class InstrumentType(StrEnum):
@@ -69,6 +69,106 @@ class SettlementType(StrEnum):
     CASH = "CASH"
     PHYSICAL = "PHYSICAL"
     NONE = "NONE"
+
+
+class InstrumentTradingStatus(StrEnum):
+    """Point-in-time listing/trading state separating temporary halt vs permanent exit."""
+
+    ACTIVE = "ACTIVE"
+    PRE_LISTING = "PRE_LISTING"
+    TEMPORARILY_SUSPENDED = "TEMPORARILY_SUSPENDED"
+    DELISTED = "DELISTED"
+    MERGED_TERMINATED = "MERGED_TERMINATED"
+
+
+class InstrumentLifecycleEventType(StrEnum):
+    """Authoritative exchange lifecycle transitions for an instrument."""
+
+    LISTING = "LISTING"
+    SYMBOL_CHANGE = "SYMBOL_CHANGE"
+    TEMPORARY_SUSPENSION = "TEMPORARY_SUSPENSION"
+    RESUMPTION = "RESUMPTION"
+    DELISTING = "DELISTING"
+    MERGER_SUCCESSOR = "MERGER_SUCCESSOR"
+
+
+class InstrumentLifecycleEvent(BaseModel):
+    """Immutable point-in-time lifecycle event attached to an instrument identity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: str = Field(default="1.0.0", min_length=1)
+    event_id: str = Field(min_length=1)
+    instrument_id: str = Field(min_length=1)
+    event_type: InstrumentLifecycleEventType
+    effective_date: date
+    end_date: date | None = Field(default=None)
+    announcement_time_utc: datetime | None = Field(default=None)
+    availability_time_utc: datetime | None = Field(default=None)
+    availability_source: str = Field(default="UNKNOWN", min_length=1)
+    ingestion_time_utc: datetime
+    source_id: str = Field(default="synthetic_fixture", min_length=1)
+    source_document: str | None = Field(default=None)
+    previous_symbol: str | None = Field(default=None)
+    new_symbol: str | None = Field(default=None)
+    predecessor_instrument_id: str | None = Field(default=None)
+    successor_instrument_id: str | None = Field(default=None)
+    notes: str = Field(default="")
+
+    @field_validator("schema_version")
+    @classmethod
+    def _validate_event_schema(cls, value: str) -> str:
+        if value != "1.0.0":
+            raise ValueError(f"Unsupported InstrumentLifecycleEvent schema_version: {value!r}")
+        return value
+
+    @field_validator("event_id", "instrument_id", "source_id")
+    @classmethod
+    def _strip_required_token(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Lifecycle event identifier fields must not be blank.")
+        return stripped
+
+    @field_validator("availability_source")
+    @classmethod
+    def _validate_avail_source(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"OBSERVED", "ESTIMATED_RULE", "UNKNOWN"}:
+            raise ValueError(f"Unsupported availability_source: {value!r}")
+        return normalized
+
+    @field_validator("announcement_time_utc", "availability_time_utc", "ingestion_time_utc")
+    @classmethod
+    def _ensure_utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Lifecycle timestamps must be timezone-aware UTC.")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _validate_event_rules(self) -> InstrumentLifecycleEvent:
+        if self.end_date is not None and self.end_date < self.effective_date:
+            raise ValueError("end_date must be >= effective_date.")
+        if self.availability_source == "UNKNOWN" and self.availability_time_utc is not None:
+            raise ValueError("availability_time_utc must be None when availability_source=UNKNOWN.")
+        if self.event_type == InstrumentLifecycleEventType.SYMBOL_CHANGE and (
+            not self.previous_symbol
+            or not self.new_symbol
+            or self.previous_symbol == self.new_symbol
+        ):
+            raise ValueError(
+                "SYMBOL_CHANGE requires distinct non-empty previous_symbol and new_symbol."
+            )
+        if self.event_type == InstrumentLifecycleEventType.MERGER_SUCCESSOR and (
+            not self.successor_instrument_id or self.successor_instrument_id == self.instrument_id
+        ):
+            raise ValueError(
+                "MERGER_SUCCESSOR requires a distinct successor_instrument_id; "
+                "predecessor and successor histories remain separate."
+            )
+        return self
 
 
 def _freeze_provider_symbols(value: Any) -> MappingProxyType[str, str]:
@@ -184,6 +284,7 @@ class Instrument(BaseModel):
     settlement_type: SettlementType = Field(default=SettlementType.PHYSICAL)
     derivative_metadata: DerivativeMetadata | None = Field(default=None)
     specifications: tuple[InstrumentSpecification, ...] = Field(min_length=1)
+    lifecycle_events: tuple[InstrumentLifecycleEvent, ...] = Field(default=())
 
     @field_validator("schema_version")
     @classmethod
@@ -267,13 +368,97 @@ class Instrument(BaseModel):
                     "Instrument specifications must not overlap across effective date ranges."
                 )
         object.__setattr__(self, "specifications", ordered)
+
+        ordered_events = tuple(
+            sorted(self.lifecycle_events, key=lambda ev: (ev.effective_date, ev.event_id))
+        )
+        seen_event_ids: set[str] = set()
+        for ev in ordered_events:
+            if ev.instrument_id != self.instrument_id:
+                raise ValueError(
+                    f"Lifecycle event {ev.event_id!r} references {ev.instrument_id!r}, "
+                    f"expected {self.instrument_id!r}."
+                )
+            if ev.event_id in seen_event_ids:
+                raise ValueError(f"Duplicate lifecycle event_id: {ev.event_id!r}")
+            seen_event_ids.add(ev.event_id)
+            if (
+                ev.event_type == InstrumentLifecycleEventType.LISTING
+                and self.listing_date is not None
+                and ev.effective_date != self.listing_date
+            ):
+                raise ValueError(
+                    "LISTING lifecycle event effective_date must match Instrument.listing_date."
+                )
+            if (
+                ev.event_type == InstrumentLifecycleEventType.DELISTING
+                and self.delisting_date is not None
+                and ev.effective_date != self.delisting_date
+            ):
+                raise ValueError(
+                    "DELISTING lifecycle event effective_date must match Instrument.delisting_date."
+                )
+        object.__setattr__(self, "lifecycle_events", ordered_events)
         return self
 
-    def is_active_on(self, as_of: date) -> bool:
-        """Return True if instrument is within known listing/delisting bounds on `as_of`."""
+    def trading_status_on(
+        self,
+        as_of: date,
+        *,
+        known_as_of_utc: datetime | None = None,
+    ) -> InstrumentTradingStatus:
+        """Return point-in-time listing/trading status distinguishing halt vs permanent exit."""
+        if known_as_of_utc is not None:
+            if known_as_of_utc.tzinfo is None or known_as_of_utc.utcoffset() is None:
+                raise ValueError("known_as_of_utc must be timezone-aware UTC.")
+            cutoff_utc = known_as_of_utc.astimezone(UTC)
+            applicable_events = [
+                ev
+                for ev in self.lifecycle_events
+                if ev.effective_date <= as_of
+                and ev.availability_time_utc is not None
+                and ev.availability_time_utc <= cutoff_utc
+            ]
+        else:
+            applicable_events = [ev for ev in self.lifecycle_events if ev.effective_date <= as_of]
+
         if self.listing_date is not None and as_of < self.listing_date:
+            return InstrumentTradingStatus.PRE_LISTING
+
+        status = InstrumentTradingStatus.ACTIVE
+        for ev in applicable_events:
+            if ev.event_type == InstrumentLifecycleEventType.DELISTING:
+                return InstrumentTradingStatus.DELISTED
+            if ev.event_type == InstrumentLifecycleEventType.MERGER_SUCCESSOR:
+                return InstrumentTradingStatus.MERGED_TERMINATED
+            if ev.event_type == InstrumentLifecycleEventType.TEMPORARY_SUSPENSION:
+                if ev.end_date is None or as_of <= ev.end_date:
+                    status = InstrumentTradingStatus.TEMPORARILY_SUSPENDED
+            elif ev.event_type == InstrumentLifecycleEventType.RESUMPTION:
+                status = InstrumentTradingStatus.ACTIVE
+
+        if self.delisting_date is not None and as_of > self.delisting_date:
+            return InstrumentTradingStatus.DELISTED
+        return status
+
+    def is_active_on(self, as_of: date) -> bool:
+        """Return True if instrument is listed and not permanently delisted/merged on `as_of`."""
+        status = self.trading_status_on(as_of)
+        return status not in {
+            InstrumentTradingStatus.PRE_LISTING,
+            InstrumentTradingStatus.DELISTED,
+            InstrumentTradingStatus.MERGED_TERMINATED,
+        }
+
+    def is_tradable_on(self, as_of: date) -> bool:
+        """Return True if instrument is active, not suspended, and spec.is_tradable=True."""
+        if self.trading_status_on(as_of) != InstrumentTradingStatus.ACTIVE:
             return False
-        return not (self.delisting_date is not None and as_of > self.delisting_date)
+        try:
+            spec = self.specification_on(as_of)
+        except InstrumentNotFoundError:
+            return False
+        return spec.is_tradable
 
     def specification_on(self, as_of: date) -> InstrumentSpecification:
         """Return the effective InstrumentSpecification on `as_of` or raise."""

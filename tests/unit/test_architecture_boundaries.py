@@ -21,6 +21,8 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "models",
         "monitoring",
         "portfolio",
+        "quality",
+        "reference_data",
         "research",
         "risk",
         "storage",
@@ -36,14 +38,65 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "models",
         "monitoring",
         "portfolio",
+        "quality",
+        "reference_data",
         "research",
         "risk",
         "storage",
         "strategies",
     },
-    "strategies": {"api", "backtesting", "execution", "portfolio", "research", "risk"},
-    "models": {"api", "backtesting", "execution", "portfolio", "research", "risk"},
-    "risk": {"api", "backtesting", "execution", "models", "research", "strategies"},
+    "reference_data": {
+        "analytics",
+        "api",
+        "backtesting",
+        "execution",
+        "features",
+        "ingestion",
+        "models",
+        "monitoring",
+        "portfolio",
+        "quality",
+        "research",
+        "risk",
+        "storage",
+        "strategies",
+    },
+    "quality": {
+        "analytics",
+        "api",
+        "backtesting",
+        "execution",
+        "features",
+        "models",
+        "monitoring",
+        "portfolio",
+        "research",
+        "risk",
+        "strategies",
+    },
+    "strategies": {"api", "backtesting", "execution", "portfolio", "quality", "research", "risk"},
+    "models": {"api", "backtesting", "execution", "portfolio", "quality", "research", "risk"},
+    "portfolio": {
+        "api",
+        "backtesting",
+        "execution",
+        "ingestion",
+        "quality",
+        "research",
+        "risk",
+        "storage",
+        "strategies",
+    },
+    "risk": {
+        "api",
+        "backtesting",
+        "execution",
+        "models",
+        "quality",
+        "reference_data",
+        "research",
+        "strategies",
+    },
     "research": {"api", "execution"},
     "backtesting": {"api", "execution"},
     "ingestion": {
@@ -55,18 +108,34 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "models",
         "monitoring",
         "portfolio",
+        "quality",
         "research",
         "risk",
         "storage",
         "strategies",
     },
-    "storage": {"api", "backtesting", "execution", "models", "research", "risk", "strategies"},
-    "execution": {"models", "research", "strategies"},
+    "storage": {
+        "api",
+        "backtesting",
+        "execution",
+        "ingestion",
+        "models",
+        "quality",
+        "research",
+        "risk",
+        "strategies",
+    },
+    "execution": {"models", "quality", "research", "strategies"},
 }
+
+# Only ingestion.orchestrator coordinates storage; provider adapters & state stores must not.
+_INGESTION_ALLOWED_STORAGE_FILES = frozenset({"orchestrator.py"})
 
 FORBIDDEN_BROKER_MODULES: dict[str, set[str]] = {
     "core": {"fyers", "fyers_apiv3", "duckdb", "polars", "pyarrow", "httpx"},
     "market_data": {"fyers", "fyers_apiv3", "duckdb", "httpx"},
+    "reference_data": {"fyers", "fyers_apiv3", "duckdb", "httpx"},
+    "quality": {"fyers", "fyers_apiv3", "httpx"},
     "storage": {"fyers", "fyers_apiv3", "httpx"},
     "strategies": {"fyers", "fyers_apiv3", "httpx"},
     "models": {"fyers", "fyers_apiv3", "httpx"},
@@ -104,10 +173,13 @@ def _find_violations(
     source: str,
     owner_module: str,
     package_parts: tuple[str, ...],
+    rel_file: str = "",
 ) -> list[str]:
     """Return human-readable boundary violations for a single Python source string."""
     imported = _extract_imported_modules(source, package_parts)
-    forbidden_internal = FORBIDDEN_INTERNAL_IMPORTS.get(owner_module, set())
+    forbidden_internal = set(FORBIDDEN_INTERNAL_IMPORTS.get(owner_module, set()))
+    if owner_module == "ingestion" and rel_file in _INGESTION_ALLOWED_STORAGE_FILES:
+        forbidden_internal.discard("storage")
     forbidden_external = FORBIDDEN_BROKER_MODULES.get(owner_module, set())
 
     violations: list[str] = []
@@ -135,7 +207,8 @@ def test_repository_respects_module_dependency_boundaries() -> None:
             continue
         package_parts = ("quantedge", *rel.parts[:-1])
         source = path.read_text(encoding="utf-8")
-        for violation in _find_violations(source, owner_module, package_parts):
+        rel_file = "/".join(rel.parts[1:])
+        for violation in _find_violations(source, owner_module, package_parts, rel_file=rel_file):
             all_violations.append(f"{rel}: {violation}")
 
     assert not all_violations, "Architectural boundary violations:\n" + "\n".join(all_violations)
@@ -149,6 +222,33 @@ def test_boundary_checker_catches_absolute_and_relative_prohibited_imports() -> 
     strategy_rel = "from ..execution.broker import FyersBroker\n"
     assert len(_find_violations(strategy_rel, "strategies", ("quantedge", "strategies"))) == 1
 
+    storage_ing = "from quantedge.ingestion import FyersRestClient\n"
+    assert len(_find_violations(storage_ing, "storage", ("quantedge", "storage"))) == 1
+
+    adapter_sto = "from quantedge.storage import HistoricalWarehouse\n"
+    assert (
+        len(
+            _find_violations(
+                adapter_sto,
+                "ingestion",
+                ("quantedge", "ingestion"),
+                rel_file="fyers_adapter.py",
+            )
+        )
+        == 1
+    )
+    assert (
+        len(
+            _find_violations(
+                adapter_sto,
+                "ingestion",
+                ("quantedge", "ingestion"),
+                rel_file="orchestrator.py",
+            )
+        )
+        == 0
+    )
+
     core_bad = "import quantedge.risk\n"
     assert len(_find_violations(core_bad, "core", ("quantedge", "core"))) == 1
 
@@ -157,3 +257,6 @@ def test_boundary_checker_catches_absolute_and_relative_prohibited_imports() -> 
 
     backtest_bad = "from quantedge.execution import paper\n"
     assert len(_find_violations(backtest_bad, "backtesting", ("quantedge", "backtesting"))) == 1
+
+    portfolio_bad = "from quantedge.execution import live\n"
+    assert len(_find_violations(portfolio_bad, "portfolio", ("quantedge", "portfolio"))) == 1

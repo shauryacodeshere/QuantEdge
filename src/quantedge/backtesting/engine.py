@@ -1,0 +1,1167 @@
+"""Deterministic event-driven backtest replay engine (Phase 2A)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import time
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from quantedge.backtesting.clock import SimulationClock
+from quantedge.backtesting.contracts import (
+    BacktestConfig,
+    BacktestReplayResult,
+    BacktestRunIdentity,
+    BacktestRunLifecycleState,
+    CorporateActionCoverage,
+    DatasetSnapshotRef,
+    QualityReportRef,
+    ReplayStateSnapshot,
+    ReproducibilityManifest,
+    ResearchRunMode,
+    SimulationDiagnostics,
+    SourceIdentityRecord,
+    validate_authoritative_accounting_policy,
+    validate_authoritative_execution_policy,
+)
+from quantedge.backtesting.exceptions import (
+    BacktestConfigError,
+    BacktestGovernanceError,
+    BacktestLookaheadError,
+)
+from quantedge.backtesting.execution_sim import (
+    OhlcExecutionSimulator,
+    SimulationExecutionPolicy,
+)
+from quantedge.backtesting.orders import ExecutionReport, FillRecord
+from quantedge.backtesting.replay import (
+    ReplayCounters,
+    TimeBoundedStrategyContext,
+    iter_chronological_batches,
+    validate_replay_dataset_and_files,
+)
+from quantedge.backtesting.run_store import BacktestRunStore
+from quantedge.core import ExecutionMode
+from quantedge.market_data import (
+    IST,
+    ExchangeCalendar,
+    InstrumentNotFoundError,
+    InstrumentRegistry,
+    InstrumentType,
+)
+from quantedge.portfolio import (
+    AccountingPolicy,
+    AccountingReport,
+    EffectiveFeeSchedule,
+    FeeScheduleRegistry,
+    IntradayEodPolicy,
+    MarketValuationQuote,
+    OrderIntent,
+    OrderIntentLeg,
+    OrderSide,
+    OrderType,
+    PortfolioAccountant,
+    PositionSizingPolicy,
+    ProductType,
+    SettlementCalendar,
+    SettlementVerificationStatus,
+    TimeInForce,
+    TransactionCostEngine,
+    UnsupportedCorporateActionError,
+)
+from quantedge.quality import READINESS_POLICY_VERSION, QualityReportStore, ResearchPurpose
+from quantedge.reference_data import CorporateActionLedger, CorporateActionRecord
+from quantedge.storage import HistoricalWarehouse
+from quantedge.strategies import (
+    ObservationBatch,
+    PortfolioView,
+    SignalDirection,
+    Strategy,
+    StrategyError,
+    TradingSignal,
+)
+
+
+@runtime_checkable
+class OrderIntentProposer(Protocol):
+    """Minimal replay adapter translating signals/observations into `OrderIntent` proposals.
+
+    Note: Phase 2B replay adapters are synthetic/fixed-lot test hooks ONLY — not Phase 2C
+    portfolio capital allocation, position sizing, or independent risk gating.
+    """
+
+    def propose_intents(
+        self,
+        *,
+        signals: tuple[TradingSignal, ...],
+        batch: ObservationBatch,
+        visible_fills: tuple[FillRecord, ...],
+        positions: Mapping[str, int],
+    ) -> tuple[OrderIntent, ...]:
+        """Return causal `OrderIntent` objects whose `earliest_executable_time_utc >= tick`."""
+
+
+class FixedLotSyntheticIntentProposer:
+    """Deterministic synthetic intent adapter for Phase 2B replay & benchmark verification."""
+
+    def __init__(
+        self,
+        *,
+        quantity_per_signal: int = 100,
+        order_type: OrderType = OrderType.MARKET,
+        time_in_force: TimeInForce = TimeInForce.DAY,
+        limit_offset: Decimal = Decimal("0.00"),
+    ) -> None:
+        if quantity_per_signal <= 0:
+            raise BacktestConfigError("quantity_per_signal must be >= 1.")
+        if order_type in (OrderType.STOP_MARKET, OrderType.STOP_LIMIT):
+            raise BacktestConfigError(
+                "FixedLotSyntheticIntentProposer supports MARKET and LIMIT synthetic replay only."
+            )
+        self._qty = quantity_per_signal
+        self._order_type = order_type
+        self._tif = time_in_force
+        self._limit_offset = limit_offset
+        self._intent_seq = 0
+
+    def propose_intents(
+        self,
+        *,
+        signals: tuple[TradingSignal, ...],
+        batch: ObservationBatch,
+        visible_fills: tuple[FillRecord, ...],
+        positions: Mapping[str, int],
+    ) -> tuple[OrderIntent, ...]:
+        """Translate LONG/EXIT `TradingSignal` legs into deterministic fixed-lot `OrderIntent`s."""
+        _ = visible_fills
+        latest_close: dict[str, Decimal] = {}
+        for obs in batch.observations:
+            latest_close[obs.instrument_id] = obs.close_decimal()
+
+        out: list[OrderIntent] = []
+        for sig in signals:
+            legs: list[OrderIntentLeg] = []
+            for leg in sig.legs:
+                if leg.direction == SignalDirection.LONG:
+                    side = OrderSide.BUY
+                    qty = self._qty * leg.ratio
+                elif leg.direction == SignalDirection.EXIT:
+                    held = positions.get(leg.instrument_id, 0)
+                    if held <= 0:
+                        continue
+                    side = OrderSide.SELL
+                    qty = held
+                else:
+                    continue
+                lim_px: Decimal | None = None
+                if self._order_type == OrderType.LIMIT:
+                    ref_px = latest_close.get(leg.instrument_id, Decimal("1000.00"))
+                    lim_px = (
+                        ref_px - self._limit_offset
+                        if side == OrderSide.BUY
+                        else ref_px + self._limit_offset
+                    )
+                legs.append(
+                    OrderIntentLeg(
+                        instrument_id=leg.instrument_id,
+                        side=side,
+                        quantity=qty,
+                        order_type=self._order_type,
+                        limit_price=lim_px,
+                        time_in_force=self._tif,
+                    )
+                )
+            if not legs:
+                continue
+            self._intent_seq += 1
+            intent_id = f"int_synth_{self._intent_seq:08d}"
+            out.append(
+                OrderIntent(
+                    intent_id=intent_id,
+                    idempotency_key=f"idem_{intent_id}",
+                    signal_id=sig.signal_id,
+                    strategy_id=sig.strategy_id,
+                    execution_mode=ExecutionMode.BACKTEST,
+                    event_time_utc=sig.event_time_utc,
+                    processing_time_utc=sig.decision_time_utc,
+                    earliest_executable_time_utc=sig.earliest_executable_time_utc,
+                    legs=tuple(legs),
+                    estimated_notional=Decimal("100000"),
+                    estimated_margin_required=Decimal("0"),
+                )
+            )
+        return tuple(out)
+
+
+def _sha256_file_list(root: Path, rel_paths: list[Path]) -> str:
+    hasher = hashlib.sha256()
+    for rel in rel_paths:
+        target = root / rel
+        hasher.update(rel.as_posix().encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(target.read_bytes())
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
+def resolve_source_identity(repo_root: Path | None = None) -> SourceIdentityRecord:
+    """Compute honest code/lockfile digests & Git cleanliness excluding secrets and datasets."""
+    root = (repo_root or Path.cwd()).resolve()
+
+    src_dir = root / "src" / "quantedge"
+    source_files: list[Path] = []
+    if src_dir.is_dir():
+        source_files.extend(
+            p.relative_to(root)
+            for p in sorted(src_dir.rglob("*.py"))
+            if "__pycache__" not in p.parts
+        )
+    configs_dir = root / "configs"
+    if configs_dir.is_dir():
+        source_files.extend(
+            p.relative_to(root) for p in sorted(configs_dir.glob("*.toml")) if p.is_file()
+        )
+    for rel_name in ("pyproject.toml",):
+        p = root / rel_name
+        if p.is_file():
+            source_files.append(Path(rel_name))
+    source_files = sorted(set(source_files), key=lambda item: item.as_posix())
+    source_sha = _sha256_file_list(root, source_files)
+
+    lock_path = root / "uv.lock"
+    lock_sha = hashlib.sha256(lock_path.read_bytes()).hexdigest() if lock_path.is_file() else None
+
+    git_sha: str | None = None
+    dirty_flag: bool | None = None
+    dirty_count: int | None = None
+    git_exe = shutil.which("git")
+    if git_exe is not None and (root / ".git").exists():
+        try:
+            rev_proc = subprocess.run(  # noqa: S603
+                [git_exe, "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if rev_proc.returncode == 0 and rev_proc.stdout.strip():
+                git_sha = rev_proc.stdout.strip()[:40]
+            st_proc = subprocess.run(  # noqa: S603
+                [
+                    git_exe,
+                    "-C",
+                    str(root),
+                    "status",
+                    "--porcelain",
+                    "--",
+                    "src",
+                    "configs",
+                    "pyproject.toml",
+                    "uv.lock",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if st_proc.returncode == 0:
+                lines = [ln for ln in st_proc.stdout.splitlines() if ln.strip()]
+                dirty_count = len(lines)
+                dirty_flag = dirty_count > 0
+        except (OSError, subprocess.SubprocessError):
+            git_sha = None
+            dirty_flag = None
+            dirty_count = None
+
+    combined = hashlib.sha256(
+        json.dumps(
+            {
+                "git_commit_sha": git_sha,
+                "working_tree_dirty": dirty_flag,
+                "source_code_sha256": source_sha,
+                "lockfile_sha256": lock_sha,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    return SourceIdentityRecord(
+        git_commit_sha=git_sha,
+        working_tree_dirty=dirty_flag,
+        dirty_paths_count=dirty_count,
+        source_code_sha256=source_sha,
+        lockfile_sha256=lock_sha,
+        combined_source_digest=combined,
+    )
+
+
+def _resolve_quality_report_ref(
+    warehouse: HistoricalWarehouse,
+    config: BacktestConfig,
+    *,
+    dataset_ref: DatasetSnapshotRef,
+    require_execution_readiness: bool = False,
+) -> tuple[QualityReportRef | None, str]:
+    store = QualityReportStore(warehouse.config.warehouse_root)
+    revisions = store.list_revisions(
+        dataset_id=config.dataset_id, dataset_version=config.dataset_version
+    )
+    if not revisions:
+        if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST:
+            raise BacktestGovernanceError(
+                "AUTHORITATIVE_BACKTEST requires a persisted QualityReportStore reconciliation "
+                "report linked to the exact sealed snapshot and reference snapshot."
+            )
+        if config.quality_report_revision is not None:
+            raise BacktestConfigError(
+                f"Requested quality_report_revision={config.quality_report_revision} not found."
+            )
+        return None, READINESS_POLICY_VERSION
+
+    report, rev_entry = store.load_report(
+        dataset_id=config.dataset_id,
+        dataset_version=config.dataset_version,
+        revision=config.quality_report_revision,
+    )
+    if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST:
+        if report.dataset_snapshot_digest != dataset_ref.snapshot_digest:
+            raise BacktestGovernanceError(
+                "AUTHORITATIVE_BACKTEST rejected stale QualityReport: dataset_snapshot_digest "
+                "does not match sealed snapshot."
+            )
+        if (
+            dataset_ref.reference_snapshot_id is None
+            or report.reference_snapshot_id != dataset_ref.reference_snapshot_id
+        ):
+            raise BacktestGovernanceError(
+                "AUTHORITATIVE_BACKTEST rejected QualityReport with missing or mismatched "
+                "reference_snapshot_id."
+            )
+        by_purpose = {a.purpose: a for a in report.readiness_assessments}
+        req = by_purpose.get(ResearchPurpose.REPRODUCIBLE_BACKTESTING)
+        if req is None or not req.is_ready:
+            blockers = list(req.blocking_reasons) if req is not None else ["Missing assessment"]
+            raise BacktestGovernanceError(
+                f"AUTHORITATIVE_BACKTEST blocked: REPRODUCIBLE_BACKTESTING not ready: {blockers}"
+            )
+        if require_execution_readiness:
+            exec_req = by_purpose.get(ResearchPurpose.EXECUTION_PRICE_SIMULATION)
+            if exec_req is None or not exec_req.is_ready:
+                eblock = (
+                    list(exec_req.blocking_reasons)
+                    if exec_req is not None
+                    else ["Missing EXECUTION_PRICE_SIMULATION assessment"]
+                )
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST portfolio accounting blocked: "
+                    f"EXECUTION_PRICE_SIMULATION not ready: {eblock}"
+                )
+
+    ref = QualityReportRef(
+        report_id=report.report_id,
+        revision=rev_entry.revision,
+        schema_version=report.schema_version,
+        readiness_policy_version=report.readiness_policy_version,
+        checksum_sha256=rev_entry.sha256_checksum,
+    )
+    return ref, report.readiness_policy_version
+
+
+def _validate_emitted_signal(
+    signal: TradingSignal,
+    *,
+    decision_time_utc: datetime,
+    earliest_executable_time_utc: datetime,
+    registry: InstrumentRegistry | None,
+    tracked_instruments: tuple[str, ...],
+) -> None:
+    if signal.decision_time_utc != decision_time_utc:
+        raise BacktestLookaheadError(
+            f"Signal {signal.signal_id} decision_time_utc ({signal.decision_time_utc.isoformat()}) "
+            f"does not match simulation tick ({decision_time_utc.isoformat()})."
+        )
+    if signal.earliest_executable_time_utc < earliest_executable_time_utc:
+        raise BacktestLookaheadError(
+            f"Signal {signal.signal_id} earliest_executable_time_utc precedes policy cutoff."
+        )
+    for leg in signal.legs:
+        if leg.instrument_id not in tracked_instruments:
+            raise BacktestConfigError(
+                f"Signal leg targets {leg.instrument_id!r}, outside configured universe."
+            )
+        if registry is not None:
+            try:
+                inst = registry.get(leg.instrument_id)
+            except InstrumentNotFoundError as exc:
+                raise BacktestConfigError(
+                    f"Signal references unknown instrument {leg.instrument_id!r}."
+                ) from exc
+            if inst.instrument_type == InstrumentType.INDEX or not any(
+                spec.is_tradable for spec in inst.specifications
+            ):
+                raise BacktestConfigError(
+                    f"Signal leg targets non-tradable instrument {leg.instrument_id!r}."
+                )
+
+
+class SizedSyntheticIntentProposer:
+    """Synthetic replay adapter using `PortfolioAccountant` & `PositionSizingPolicy`."""
+
+    def __init__(
+        self,
+        *,
+        registry: InstrumentRegistry,
+        order_type: OrderType = OrderType.MARKET,
+        time_in_force: TimeInForce = TimeInForce.DAY,
+        limit_offset: Decimal = Decimal("0.00"),
+    ) -> None:
+        self._registry = registry
+        self._order_type = order_type
+        self._tif = time_in_force
+        self._limit_offset = limit_offset
+        self._accountant: PortfolioAccountant | None = None
+        self._seq = 0
+
+    def bind_accountant(self, accountant: PortfolioAccountant) -> None:
+        """Bind authoritative `PortfolioAccountant` initialized by `run_backtest_replay`."""
+        self._accountant = accountant
+
+    def propose_intents(
+        self,
+        *,
+        signals: tuple[TradingSignal, ...],
+        batch: ObservationBatch,
+        visible_fills: tuple[FillRecord, ...],
+        positions: Mapping[str, int],
+    ) -> tuple[OrderIntent, ...]:
+        """Size LONG/EXIT signals deterministically via `PortfolioAccountant`."""
+        _ = (visible_fills, positions)
+        if self._accountant is None:
+            raise BacktestConfigError("SizedSyntheticIntentProposer requires PortfolioAccountant.")
+        latest_close: dict[str, Decimal] = {}
+        for obs in batch.observations:
+            latest_close[obs.instrument_id] = obs.close_decimal()
+
+        out: list[OrderIntent] = []
+        for sig in signals:
+            for leg in sig.legs:
+                if leg.direction == SignalDirection.LONG:
+                    side = OrderSide.BUY
+                elif leg.direction == SignalDirection.EXIT:
+                    side = OrderSide.SELL
+                else:
+                    continue
+                ref_px = latest_close.get(leg.instrument_id)
+                if ref_px is None or ref_px <= Decimal("0"):
+                    continue
+                lim_px: Decimal | None = None
+                if self._order_type == OrderType.LIMIT:
+                    lim_px = (
+                        ref_px - self._limit_offset
+                        if side == OrderSide.BUY
+                        else ref_px + self._limit_offset
+                    )
+                self._seq += 1
+                intent_id = f"int_sized_{self._seq:08d}"
+                intent = self._accountant.propose_order_intent(
+                    intent_id=intent_id,
+                    signal_id=sig.signal_id,
+                    strategy_id=sig.strategy_id,
+                    instrument_id=leg.instrument_id,
+                    side=side,
+                    reference_price=ref_px,
+                    event_time_utc=sig.event_time_utc,
+                    processing_time_utc=sig.decision_time_utc,
+                    earliest_executable_time_utc=sig.earliest_executable_time_utc,
+                    registry=self._registry,
+                    order_type=self._order_type,
+                    limit_price=lim_px,
+                    time_in_force=self._tif,
+                )
+                if intent is not None:
+                    out.append(intent)
+        return tuple(out)
+
+
+def run_backtest_replay(
+    *,
+    warehouse: HistoricalWarehouse,
+    config: BacktestConfig,
+    strategy: Strategy,
+    registry: InstrumentRegistry | None = None,
+    calendar: ExchangeCalendar | None = None,
+    execution_policy: SimulationExecutionPolicy | None = None,
+    accounting_policy: AccountingPolicy | None = None,
+    sizing_policy: PositionSizingPolicy | None = None,
+    fee_schedules: tuple[EffectiveFeeSchedule, ...] = (),
+    corporate_action_ledger: CorporateActionLedger | None = None,
+    corporate_action_coverage: CorporateActionCoverage | None = None,
+    settlement_calendar: SettlementCalendar | None = None,
+    order_proposer: OrderIntentProposer | None = None,
+    initial_positions: Mapping[str, int] | None = None,
+    initial_position_prices: Mapping[str, Decimal] | None = None,
+    persist_run: bool = False,
+    source_root: Path | None = None,
+) -> BacktestReplayResult:
+    """Execute deterministic, bounded-memory chronological replay (Phases 2A/2B/2C).
+
+    - Enforces SEALED & HEALTHY snapshots, causal SimulationClock, and strict governance.
+    - When `accounting_policy` (on config or argument) is supplied, executes the 8-step
+      causal sequence: eligible observation -> open-order execution -> fill recognition ->
+      cost calc -> atomic cash/position commit -> MTM valuation -> strategy callback ->
+      new order proposal/admission.
+    """
+    started_at_utc = datetime.now(UTC)
+    t_perf_start = time.perf_counter()
+
+    if strategy.strategy_id != config.strategy_id:
+        raise BacktestConfigError(
+            f"Config strategy_id {config.strategy_id!r} != strategy.strategy_id "
+            f"{strategy.strategy_id!r}."
+        )
+    missing_tfs = [tf for tf in strategy.required_timeframes if tf not in config.timeframes]
+    if missing_tfs:
+        raise BacktestConfigError(
+            f"Strategy requires timeframes {[tf.value for tf in missing_tfs]} not in config."
+        )
+
+    try:
+        strategy.validate_configuration(registry=registry)
+    except StrategyError as exc:
+        raise BacktestConfigError(f"Strategy configuration invalid: {exc}") from exc
+
+    eff_exec_policy = execution_policy or config.execution_policy
+    eff_acct_policy = accounting_policy or config.accounting_policy
+    eff_sizing_policy = sizing_policy or config.sizing_policy
+    eff_fee_schedules = fee_schedules or config.fee_schedules
+
+    if eff_acct_policy is not None and eff_exec_policy is None:
+        eff_exec_policy = SimulationExecutionPolicy()
+    if eff_exec_policy is None and order_proposer is not None:
+        eff_exec_policy = SimulationExecutionPolicy()
+
+    if (
+        execution_policy is not None
+        and config.execution_policy is not None
+        and execution_policy.policy_digest() != config.execution_policy.policy_digest()
+    ):
+        raise BacktestConfigError(
+            "Explicit execution_policy argument conflicts with config.execution_policy."
+        )
+    if (
+        accounting_policy is not None
+        and config.accounting_policy is not None
+        and accounting_policy.policy_digest() != config.accounting_policy.policy_digest()
+    ):
+        raise BacktestConfigError(
+            "Explicit accounting_policy argument conflicts with config.accounting_policy."
+        )
+
+    if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST:
+        if eff_exec_policy is not None:
+            reason = validate_authoritative_execution_policy(eff_exec_policy)
+            if reason is not None:
+                raise BacktestGovernanceError(reason)
+        if eff_acct_policy is not None:
+            acct_reason = validate_authoritative_accounting_policy(
+                accounting_policy=eff_acct_policy,
+                fee_schedules=eff_fee_schedules,
+                adjustment_status=config.adjustment_status,
+                start_time_utc=config.start_time_utc,
+                end_time_utc=config.end_time_utc,
+            )
+            if acct_reason is not None:
+                raise BacktestGovernanceError(acct_reason)
+            if corporate_action_ledger is None or corporate_action_coverage is None:
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST portfolio accounting requires explicit "
+                    "corporate_action_ledger and verified corporate_action_coverage (empty "
+                    "actions without verified coverage evidence are rejected)."
+                )
+            if (
+                not corporate_action_coverage.is_verified
+                or corporate_action_coverage.contains_synthetic
+            ):
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST corporate_action_coverage must be verified and "
+                    "non-synthetic."
+                )
+            start_d = config.start_time_utc.astimezone(IST).date()
+            end_d = config.end_time_utc.astimezone(IST).date()
+            if (
+                corporate_action_coverage.covered_from_date > start_d
+                or corporate_action_coverage.covered_to_date < end_d
+            ):
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST corporate_action_coverage does not cover full "
+                    f"replay range [{start_d.isoformat()}, {end_d.isoformat()}]."
+                )
+            uncovered_insts = sorted(
+                set(config.instrument_ids) - set(corporate_action_coverage.covered_instrument_ids)
+            )
+            if uncovered_insts:
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST corporate_action_coverage missing instruments: "
+                    f"{uncovered_insts}."
+                )
+            if (
+                settlement_calendar is None
+                or settlement_calendar.verification_status != SettlementVerificationStatus.VERIFIED
+            ):
+                raise BacktestGovernanceError(
+                    "AUTHORITATIVE_BACKTEST portfolio accounting requires a VERIFIED "
+                    "SettlementCalendar."
+                )
+            cur_d = start_d
+            while cur_d <= end_d:
+                if not settlement_calendar.is_covered(cur_d):
+                    raise BacktestGovernanceError(
+                        "AUTHORITATIVE_BACKTEST settlement_calendar lacks coverage for "
+                        f"{cur_d.isoformat()}."
+                    )
+                cur_d += timedelta(days=1)
+
+    src_identity = resolve_source_identity(repo_root=source_root)
+    if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST and (
+        src_identity.working_tree_dirty is not False or src_identity.git_commit_sha is None
+    ):
+        raise BacktestGovernanceError(
+            "AUTHORITATIVE_BACKTEST requires a clean committed Git working tree with verified "
+            f"source identity (git_commit_sha={src_identity.git_commit_sha!r}, "
+            f"working_tree_dirty={src_identity.working_tree_dirty!r})."
+        )
+
+    accountant: PortfolioAccountant | None = None
+    try:
+        if eff_acct_policy is not None:
+            if not eff_fee_schedules:
+                raise BacktestConfigError(
+                    "Portfolio accounting requires explicit effective-dated `fee_schedules`."
+                )
+            fee_reg = FeeScheduleRegistry(eff_fee_schedules)
+            cost_engine = TransactionCostEngine(
+                registry=fee_reg,
+                require_verified=(config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST),
+            )
+            accountant = PortfolioAccountant(
+                policy=eff_acct_policy,
+                cost_engine=cost_engine,
+                sizing_policy=eff_sizing_policy,
+                opened_at_utc=config.start_time_utc,
+                settlement_calendar=settlement_calendar,
+                require_verified_settlement_calendar=(
+                    config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST
+                ),
+            )
+            if isinstance(order_proposer, SizedSyntheticIntentProposer):
+                order_proposer.bind_accountant(accountant)
+            if initial_positions is not None:
+                for inst_id, qty in initial_positions.items():
+                    if qty <= 0:
+                        continue
+                    avg_px = (
+                        initial_position_prices.get(inst_id)
+                        if initial_position_prices is not None
+                        else None
+                    )
+                    if avg_px is None:
+                        raise BacktestConfigError(
+                            f"Initial holding {inst_id!r} requires explicit cost basis in "
+                            "initial_position_prices."
+                        )
+                    accountant.seed_position(
+                        instrument_id=inst_id,
+                        quantity=qty,
+                        average_price=avg_px,
+                        at_utc=config.start_time_utc,
+                    )
+
+        simulator: OhlcExecutionSimulator | None = None
+        if eff_exec_policy is not None:
+            if registry is None or calendar is None:
+                raise BacktestConfigError(
+                    "OHLC execution simulation during replay requires explicit "
+                    "InstrumentRegistry and ExchangeCalendar."
+                )
+            simulator = OhlcExecutionSimulator(policy=eff_exec_policy, accountant=accountant)
+            if accountant is None and initial_positions is not None:
+                for inst_id, qty in initial_positions.items():
+                    simulator.seed_position(inst_id, qty)
+
+        actions_by_date: dict[date, list[CorporateActionRecord]] = {}
+        if corporate_action_ledger is not None:
+            for ca_rec in corporate_action_ledger.latest_records():
+                actions_by_date.setdefault(ca_rec.ex_date, []).append(ca_rec)
+        pending_dates = iter(
+            sorted(d for d in actions_by_date if d >= config.start_time_utc.astimezone(IST).date())
+        )
+        next_action_date = next(pending_dates, None)
+
+        def check_action_crossings(through: date) -> None:
+            nonlocal next_action_date
+            while (
+                accountant is not None
+                and next_action_date is not None
+                and next_action_date <= through
+            ):
+                for action in actions_by_date[next_action_date]:
+                    quantity = accountant.position_for(action.instrument_id)
+                    if quantity > 0:
+                        raise UnsupportedCorporateActionError(
+                            f"Held position {action.instrument_id!r} (qty={quantity}) "
+                            f"crossed unsupported {action.action_type.value} ex_date "
+                            f"{action.ex_date.isoformat()} (action_id={action.action_id!r})."
+                        )
+                next_action_date = next(pending_dates, None)
+
+        dataset_ref, eff_gov, file_paths = validate_replay_dataset_and_files(
+            warehouse, config, calendar=calendar
+        )
+        quality_ref, readiness_ver = _resolve_quality_report_ref(
+            warehouse,
+            config,
+            dataset_ref=dataset_ref,
+            require_execution_readiness=(eff_acct_policy is not None),
+        )
+
+        strategy.initialize(
+            tracked_instruments=config.instrument_ids, warmup_bars=config.warmup_bars
+        )
+        clock = SimulationClock(execution_timing=config.simulation_policy.execution_timing)
+        context = TimeBoundedStrategyContext(
+            strategy_id=strategy.strategy_id,
+            tracked_instruments=config.instrument_ids,
+            max_history_window=config.max_history_window,
+            registry=registry,
+        )
+        counters = ReplayCounters()
+
+        all_signals: list[TradingSignal] = []
+        signal_digest_hasher = hashlib.sha256()
+        signal_count = 0
+        warmup_batches = 0
+        active_batches = 0
+        eod_sq_seq = 0
+        last_bar_close_utc: datetime | None = None
+        last_tick_utc: datetime | None = None
+        last_ist_date: object = None
+        latest_exec_prices: dict[str, Decimal] = {}
+
+        for raw_batch in iter_chronological_batches(
+            file_paths=file_paths,
+            config=config,
+            calendar=calendar,
+            counters=counters,
+        ):
+            is_warmup = warmup_batches < config.warmup_bars
+            dec_dt, exec_dt = clock.advance_to(
+                raw_batch.decision_time_utc,
+                is_warmup=is_warmup,
+                event_count=len(raw_batch.observations),
+            )
+            batch = ObservationBatch(
+                decision_time_utc=dec_dt,
+                earliest_executable_time_utc=exec_dt,
+                is_warmup=is_warmup,
+                observations=raw_batch.observations,
+            )
+
+            if next_action_date is not None:
+                check_action_crossings(dec_dt.astimezone(IST).date())
+
+            # Steps 2-5: Evaluate open orders, recognize fills, calc fees & apply atomic accounting.
+            if simulator is not None and calendar is not None and registry is not None:
+                simulator.process_observation_batch(
+                    batch,
+                    calendar=calendar,
+                    registry=registry,
+                    is_session_close=False,
+                )
+
+            if batch.observations:
+                batch_max_close = max(obs.bar_close_time_utc for obs in batch.observations)
+                if last_bar_close_utc is None or batch_max_close > last_bar_close_utc:
+                    last_bar_close_utc = batch_max_close
+                exec_tf = (
+                    eff_exec_policy.execution_timeframe if eff_exec_policy else config.timeframes[0]
+                )
+                for obs in batch.observations:
+                    if obs.timeframe == exec_tf:
+                        latest_exec_prices[obs.instrument_id] = obs.close_decimal()
+                last_ist_date = batch.observations[0].bar_open_time_utc.astimezone(IST).date()
+            last_tick_utc = dec_dt
+
+            # Step 6: Causal mark-to-market valuation using observations <= dec_dt.
+            port_view: PortfolioView | None = None
+            if accountant is not None:
+                exec_tf = (
+                    eff_exec_policy.execution_timeframe if eff_exec_policy else config.timeframes[0]
+                )
+                quotes = [
+                    MarketValuationQuote(
+                        instrument_id=obs.instrument_id,
+                        price=obs.close_decimal(),
+                        observed_at_utc=obs.effective_availability_time_utc,
+                    )
+                    for obs in batch.observations
+                    if obs.timeframe == exec_tf
+                ]
+                if quotes:
+                    accountant.update_market_quotes(quotes)
+                eq_snap = accountant.value_portfolio(as_of_utc=dec_dt)
+                port_view = PortfolioView(
+                    as_of_utc=eq_snap.snapshot_time_utc,
+                    cash_balance=eq_snap.cash_balance,
+                    reserved_cash=eq_snap.reserved_cash,
+                    unsettled_cash=eq_snap.unsettled_cash,
+                    available_cash=eq_snap.available_cash,
+                    total_equity=eq_snap.total_equity,
+                    holdings={
+                        p.instrument_id: p.quantity
+                        for p in accountant.position_ledger.open_positions()
+                    },
+                    reserved_sell_quantities={
+                        p.instrument_id: p.reserved_sell_quantity
+                        for p in accountant.position_ledger.all_positions()
+                        if p.reserved_sell_quantity > 0
+                    },
+                )
+
+            # Step 7: Strategy callback sees updated context + recognized portfolio view.
+            context.begin_tick(
+                decision_time_utc=dec_dt,
+                earliest_executable_time_utc=exec_dt,
+                is_warmup=is_warmup,
+                observations=batch.observations,
+                portfolio_snapshot=port_view,
+            )
+
+            if is_warmup:
+                warmup_batches += 1
+                strategy.on_warmup_observation(batch, context)
+            else:
+                active_batches += 1
+                emitted = strategy.on_market_observation(batch, context)
+                batch_signals: list[TradingSignal] = []
+                for sig in emitted:
+                    _validate_emitted_signal(
+                        sig,
+                        decision_time_utc=dec_dt,
+                        earliest_executable_time_utc=exec_dt,
+                        registry=registry,
+                        tracked_instruments=config.instrument_ids,
+                    )
+                    signal_count += 1
+                    batch_signals.append(sig)
+                    sig_bytes = json.dumps(
+                        sig.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+                    ).encode("utf-8")
+                    signal_digest_hasher.update(sig_bytes)
+                    if config.collect_signals:
+                        all_signals.append(sig)
+                # Step 8: New order proposal & pre-trade admission.
+                if simulator is not None and order_proposer is not None and registry is not None:
+                    visible_fills = simulator.visible_fills_as_of(dec_dt)
+                    positions_snapshot = {
+                        inst_id: simulator.position_for(inst_id)
+                        for inst_id in config.instrument_ids
+                    }
+                    proposed_intents = order_proposer.propose_intents(
+                        signals=tuple(batch_signals),
+                        batch=batch,
+                        visible_fills=visible_fills,
+                        positions=positions_snapshot,
+                    )
+                    for intent in proposed_intents:
+                        if intent.earliest_executable_time_utc < exec_dt:
+                            raise BacktestLookaheadError(
+                                f"OrderIntent {intent.intent_id!r} earliest_executable_time_utc "
+                                f"precedes simulation tick eligibility ({exec_dt.isoformat()})."
+                            )
+                        simulator.submit_intent(
+                            intent,
+                            registry=registry,
+                            as_of_utc=dec_dt,
+                            reference_prices=latest_exec_prices,
+                        )
+
+                # Step 8b: Causal INTRADAY forced square-off trigger strictly before session close.
+                if (
+                    accountant is not None
+                    and simulator is not None
+                    and calendar is not None
+                    and registry is not None
+                    and eff_acct_policy is not None
+                    and eff_acct_policy.intraday_eod_policy
+                    == IntradayEodPolicy.FORCE_LIQUIDATE_AT_ELIGIBLE_BAR
+                ):
+                    tick_date = dec_dt.astimezone(IST).date()
+                    cov = calendar.describe_date(tick_date)
+                    if (
+                        cov.is_trading_day
+                        and cov.entry is not None
+                        and cov.entry.session is not None
+                    ):
+                        _, outer_close_utc = cov.entry.session.bounds_utc(tick_date)
+                        cutoff_utc = outer_close_utc - timedelta(
+                            minutes=eff_acct_policy.intraday_square_off_lead_minutes
+                        )
+                        if cutoff_utc <= dec_dt < outer_close_utc:
+                            for held_pos in accountant.position_ledger.open_positions():
+                                if (
+                                    held_pos.product_type != ProductType.INTRADAY
+                                    or held_pos.quantity <= 0
+                                ):
+                                    continue
+                                active_for_inst = simulator.active_orders_snapshot(
+                                    held_pos.instrument_id
+                                )
+                                already_sq = any(
+                                    ao.strategy_id == "__system_intraday_square_off__"
+                                    and ao.side == OrderSide.SELL
+                                    for ao in active_for_inst
+                                )
+                                if already_sq:
+                                    continue
+                                for ao in active_for_inst:
+                                    if ao.side == OrderSide.SELL:
+                                        simulator.cancel_order(
+                                            ao.order_id,
+                                            at_utc=dec_dt,
+                                            visible_at_utc=dec_dt,
+                                            reason="INTRADAY_EOD_SQUARE_OFF_SUPERSEDED",
+                                        )
+                                avail_sell = accountant.position_ledger.available_sell_for(
+                                    held_pos.instrument_id
+                                )
+                                if avail_sell > 0:
+                                    eod_sq_seq += 1
+                                    sq_id = f"int_eodsq_{eod_sq_seq:08d}"
+                                    ref_p = latest_exec_prices.get(
+                                        held_pos.instrument_id, Decimal("1.00")
+                                    )
+                                    sq_intent = OrderIntent(
+                                        intent_id=sq_id,
+                                        idempotency_key=f"idem_{sq_id}",
+                                        signal_id=f"sig_{sq_id}",
+                                        strategy_id="__system_intraday_square_off__",
+                                        execution_mode=ExecutionMode.BACKTEST,
+                                        event_time_utc=dec_dt,
+                                        processing_time_utc=dec_dt,
+                                        earliest_executable_time_utc=max(exec_dt, dec_dt),
+                                        product_type=ProductType.INTRADAY,
+                                        legs=(
+                                            OrderIntentLeg(
+                                                instrument_id=held_pos.instrument_id,
+                                                side=OrderSide.SELL,
+                                                quantity=avail_sell,
+                                                order_type=OrderType.MARKET,
+                                                time_in_force=TimeInForce.DAY,
+                                            ),
+                                        ),
+                                        estimated_notional=ref_p * Decimal(avail_sell),
+                                        estimated_margin_required=Decimal("0.00"),
+                                    )
+                                    simulator.submit_intent(
+                                        sq_intent,
+                                        registry=registry,
+                                        as_of_utc=dec_dt,
+                                        reference_prices=latest_exec_prices,
+                                    )
+
+        check_action_crossings(config.end_time_utc.astimezone(IST).date())
+        if simulator is not None and last_bar_close_utc is not None:
+            simulator.expire_day_orders(
+                session_close_utc=last_bar_close_utc,
+                visible_at_utc=last_tick_utc or last_bar_close_utc,
+                reason="REPLAY_END_DAY_EXPIRY",
+            )
+        if accountant is not None and last_ist_date is not None:
+            from datetime import date as _date_cls
+
+            if isinstance(last_ist_date, _date_cls):
+                accountant.reconcile_end_of_session(
+                    trading_date=last_ist_date,
+                    at_utc=last_tick_utc or last_bar_close_utc or config.end_time_utc,
+                )
+
+        final_strategy_state = strategy.finalize()
+        clock_snap = clock.snapshot()
+        diagnostics = SimulationDiagnostics(
+            observations_read=counters.observations_read,
+            observations_dispatched=counters.observations_dispatched,
+            observations_filtered_post_close=counters.observations_filtered_post_close,
+            observations_filtered_session=counters.observations_filtered_session,
+            warmup_batches=warmup_batches,
+            active_batches=active_batches,
+            total_decision_ticks=clock_snap.steps_executed,
+            signals_emitted=signal_count,
+            gaps_detected_count=counters.gaps_detected_count,
+            special_session_observations=counters.special_session_observations,
+            unknown_availability_count=counters.unknown_availability_count,
+            peak_history_buffer_items=context.peak_buffer_items,
+            synthetic_disclaimer=(
+                "SYNTHETIC/EXPLORATORY REPLAY ONLY: dataset contains unverified or synthetic data; "
+                "not valid for live deployment or authoritative strategy claims."
+                if eff_gov.contains_synthetic_reference_data
+                else None
+            ),
+        )
+
+        resolved_code_rev = config.code_revision
+        if resolved_code_rev is None and src_identity.git_commit_sha is not None:
+            resolved_code_rev = (
+                f"{src_identity.git_commit_sha}+dirty"
+                if src_identity.working_tree_dirty
+                else src_identity.git_commit_sha
+            )
+        exec_report: ExecutionReport | None = None
+        exec_policy_digest: str | None = None
+        exec_fingerprint: str | None = None
+        if simulator is not None and eff_exec_policy is not None:
+            exec_report = simulator.build_report()
+            exec_policy_digest = eff_exec_policy.policy_digest()
+            exec_fingerprint = hashlib.sha256(
+                json.dumps(
+                    {
+                        "execution_policy_digest": exec_policy_digest,
+                        "execution_report": exec_report.model_dump(mode="json"),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+
+        acct_report: AccountingReport | None = None
+        acct_policy_digest: str | None = None
+        sizing_policy_digest: str | None = None
+        acct_fingerprint: str | None = None
+        if accountant is not None and eff_acct_policy is not None:
+            acct_report = accountant.build_report(
+                final_as_of_utc=last_tick_utc or last_bar_close_utc or config.end_time_utc
+            )
+            acct_policy_digest = eff_acct_policy.policy_digest()
+            if eff_sizing_policy is not None:
+                sizing_policy_digest = eff_sizing_policy.policy_digest()
+            evidence: dict[str, object] = {}
+            if settlement_calendar is not None:
+                evidence["settlement_calendar"] = settlement_calendar.identity_payload()
+            if corporate_action_coverage is not None:
+                evidence["corporate_action_coverage"] = corporate_action_coverage.model_dump(
+                    mode="json"
+                )
+            if corporate_action_ledger is not None:
+                evidence["corporate_actions"] = [
+                    record.model_dump(mode="json")
+                    for record in corporate_action_ledger.latest_records()
+                ]
+            acct_fingerprint = hashlib.sha256(
+                json.dumps(
+                    {
+                        **evidence,
+                        "accounting_policy_digest": acct_policy_digest,
+                        "sizing_policy_digest": sizing_policy_digest,
+                        "fee_schedule_digests": [s.schedule_digest() for s in eff_fee_schedules],
+                        "accounting_report": acct_report.model_dump(
+                            mode="json",
+                            exclude={
+                                "equity_history_complete_persisted",
+                                "equity_history_ref",
+                            },
+                        ),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+
+        manifest = ReproducibilityManifest(
+            dataset_ref=dataset_ref,
+            reference_snapshot_id=eff_gov.reference_snapshot_id,
+            quality_report_ref=quality_ref,
+            readiness_policy_version=readiness_ver,
+            strategy_id=strategy.strategy_id,
+            strategy_config_digest=strategy.config_digest,
+            backtest_config_digest=config.config_digest(),
+            simulation_policy=config.simulation_policy,
+            execution_policy=eff_exec_policy,
+            execution_policy_digest=exec_policy_digest,
+            accounting_policy=eff_acct_policy,
+            accounting_policy_digest=acct_policy_digest,
+            sizing_policy=eff_sizing_policy,
+            sizing_policy_digest=sizing_policy_digest,
+            fee_schedule_digests=tuple(s.schedule_digest() for s in eff_fee_schedules),
+            seed=config.seed,
+            code_revision=resolved_code_rev,
+            source_identity=src_identity,
+        )
+
+        replay_state = ReplayStateSnapshot(
+            lifecycle_state=BacktestRunLifecycleState.COMPLETED,
+            clock=clock_snap,
+            strategy_state=final_strategy_state,
+            signals_emitted_count=signal_count,
+        )
+
+        # Deterministic fingerprint strictly excludes unique run_id, wall clocks, and code_revision
+        fingerprint_payload: dict[str, object] = {
+            "dataset_snapshot_digest": dataset_ref.snapshot_digest,
+            "reference_snapshot_id": manifest.reference_snapshot_id,
+            "quality_report_ref": (
+                quality_ref.model_dump(mode="json") if quality_ref is not None else None
+            ),
+            "strategy_config_digest": manifest.strategy_config_digest,
+            "backtest_config_digest": manifest.backtest_config_digest,
+            "replay_state": replay_state.model_dump(mode="json"),
+            "diagnostics": diagnostics.model_dump(mode="json"),
+            "signals_sha256": signal_digest_hasher.hexdigest(),
+        }
+        if exec_fingerprint is not None:
+            fingerprint_payload["execution_policy_digest"] = exec_policy_digest
+            fingerprint_payload["execution_fingerprint_sha256"] = exec_fingerprint
+        if acct_fingerprint is not None:
+            fingerprint_payload["accounting_policy_digest"] = acct_policy_digest
+            fingerprint_payload["accounting_fingerprint_sha256"] = acct_fingerprint
+        result_fingerprint = hashlib.sha256(
+            json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        finished_at_utc = datetime.now(UTC)
+        wall_s = round(time.perf_counter() - t_perf_start, 6)
+        run_id = f"bt_{result_fingerprint[:12]}_{uuid.uuid4().hex[:12]}"
+
+        result = BacktestReplayResult(
+            identity=BacktestRunIdentity(
+                run_id=run_id,
+                result_fingerprint_sha256=result_fingerprint,
+                started_at_utc=started_at_utc,
+                finished_at_utc=finished_at_utc,
+                wall_clock_duration_s=wall_s,
+            ),
+            config=config,
+            manifest=manifest,
+            replay_state=replay_state,
+            diagnostics=diagnostics,
+            signals=tuple(all_signals),
+            execution_report=exec_report,
+            execution_fingerprint_sha256=exec_fingerprint,
+            accounting_report=acct_report,
+            accounting_fingerprint_sha256=acct_fingerprint,
+        )
+
+        if persist_run:
+            result = BacktestRunStore(warehouse.config.warehouse_root).save_run(
+                result, accountant=accountant
+            )
+
+        return result
+    finally:
+        if accountant is not None:
+            accountant.close()

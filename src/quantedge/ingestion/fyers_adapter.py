@@ -38,6 +38,7 @@ from quantedge.market_data import (
     InstrumentType,
     PriceOverflowError,
     PricePrecisionError,
+    SessionClassification,
     SessionSchedule,
     Timeframe,
     decimal_to_scaled_int64,
@@ -79,6 +80,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
             FyersTimestampConvention.BAR_OPEN_EPOCH_UTC
         ),
         assume_estimated_availability: bool = True,
+        allow_unverified_daily_fallback: bool = False,
     ) -> None:
         self._client = client
         self._auth = auth_service
@@ -90,6 +92,17 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
         self._max_daily_days = max_daily_days
         self._timestamp_convention = timestamp_convention
         self._assume_estimated_availability = assume_estimated_availability
+        self._allow_unverified_daily_fallback = allow_unverified_daily_fallback
+
+    @property
+    def client_max_retries(self) -> int:
+        """Return underlying REST client `max_retries` for retry-budget enforcement."""
+        return self._client.max_retries
+
+    @property
+    def uses_real_network_transport(self) -> bool:
+        """Return True when underlying client uses real network HTTP transport."""
+        return self._client.uses_real_network_transport
 
     @property
     def capabilities(self) -> ProviderCapabilities:
@@ -140,28 +153,58 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
 
     def _convert_bar_times(
         self, epoch_val: Decimal, timeframe: Timeframe
-    ) -> tuple[datetime, datetime, str]:
+    ) -> tuple[datetime, datetime, str, list[str]]:
         if epoch_val != epoch_val.to_integral_value() or epoch_val < 0:
             raise ProviderResponseError(f"Invalid FYERS epoch timestamp: {epoch_val}")
         ts_utc = datetime.fromtimestamp(int(epoch_val), tz=UTC)
+        extra_flags: list[str] = []
         if timeframe == Timeframe.D1:
             # Empirically verified (Phase 1B.2): FYERS 1D epochs represent 00:00:00 UTC on
-            # the trading date. Map to verified ExchangeCalendar bounds when available, else
-            # default NSE regular session bounds (09:15-15:30 IST).
+            # the trading date. Authoritative ExchangeCalendar coverage is required by default.
             trading_date = ts_utc.astimezone(_IST).date()
             if self._calendar is not None and self._calendar.is_verified_date(trading_date):
                 entry = self._calendar.get_entry(trading_date)
-                if entry.is_trading_day and entry.session is not None:
-                    open_utc, close_utc = entry.session.bounds_utc(trading_date)
-                    return open_utc, close_utc, "fyers:1d:midnight_utc_to_calendar_session"
+                if not entry.is_trading_day or entry.session is None:
+                    raise ProviderResponseError(
+                        "FYERS returned 1d candle for verified closed date "
+                        f"{trading_date.isoformat()}."
+                    )
+                open_utc, close_utc = entry.session.bounds_utc(trading_date)
+                if entry.session.session_type.value != "regular":
+                    extra_flags.append(DataQualityFlag.SPECIAL_SESSION_BAR.value)
+                return (
+                    open_utc,
+                    close_utc,
+                    "fyers:1d:midnight_utc_to_calendar_session",
+                    extra_flags,
+                )
+
+            if not self._allow_unverified_daily_fallback:
+                raise InvalidHistoryRequestError(
+                    "Authoritative ExchangeCalendar coverage missing for "
+                    f"{trading_date.isoformat()}; daily session fallback is blocked unless "
+                    "allow_unverified_daily_fallback=True."
+                )
             open_utc, close_utc = SessionSchedule().bounds_utc(trading_date)
-            return open_utc, close_utc, "fyers:1d:midnight_utc_to_default_nse_session"
+            extra_flags.append(DataQualityFlag.UNVERIFIED_CALENDAR_DATE.value)
+            return open_utc, close_utc, "fyers:1d:unverified_default_nse_fallback", extra_flags
 
         bar_span = timedelta(minutes=1)
         provenance = f"fyers:{timeframe.value}:{self._timestamp_convention.value}"
         if self._timestamp_convention == FyersTimestampConvention.BAR_OPEN_EPOCH_UTC:
-            return ts_utc, ts_utc + bar_span, provenance
-        return ts_utc - bar_span, ts_utc, provenance
+            bar_open_utc, bar_close_utc = ts_utc, ts_utc + bar_span
+        else:
+            bar_open_utc, bar_close_utc = ts_utc - bar_span, ts_utc
+
+        if self._calendar is not None:
+            cls_tag = self._calendar.classify_interval_utc(bar_open_utc, bar_close_utc)
+            if cls_tag == SessionClassification.POST_CLOSE:
+                extra_flags.append(DataQualityFlag.POST_CLOSE_SESSION.value)
+            elif cls_tag == SessionClassification.SPECIAL_SESSION:
+                extra_flags.append(DataQualityFlag.SPECIAL_SESSION_BAR.value)
+            elif cls_tag == SessionClassification.UNKNOWN_SESSION:
+                extra_flags.append(DataQualityFlag.UNKNOWN_SESSION_BAR.value)
+        return bar_open_utc, bar_close_utc, provenance, extra_flags
 
     def fetch_historical_candles(
         self, request: HistoricalCandleRequest
@@ -196,6 +239,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
                 provider_symbol=provider_symbol,
                 raw_record_count=0,
                 http_status=raw_resp.http_status,
+                http_attempts=raw_resp.attempts_used,
                 timestamp_convention=self._timestamp_convention.value,
                 notes=(*notes, "provider_returned_no_data"),
             )
@@ -204,6 +248,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
                 status=ResponseStatus.NO_DATA,
                 provenance=provenance,
                 validation_report=report,
+                sanitized_raw_payload=raw_resp.sanitized_payload,
             )
 
         is_index = inst_type == InstrumentType.INDEX
@@ -211,7 +256,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
 
         for row in raw_resp.candles:
             epoch_dec, open_dec, high_dec, low_dec, close_dec, vol_dec = row[:6]
-            bar_open_utc, bar_close_utc, provenance_tag = self._convert_bar_times(
+            bar_open_utc, bar_close_utc, provenance_tag, session_flags = self._convert_bar_times(
                 epoch_dec, request.timeframe
             )
 
@@ -225,7 +270,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
                     f"FYERS candle price encoding error for {provider_symbol}: {exc}"
                 ) from exc
 
-            flags: list[str] = []
+            flags: list[str] = list(session_flags)
             if is_index:
                 # Indices do not have meaningful traded share volume; never invent volume.
                 volume_val: int | None = None
@@ -280,6 +325,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
             provider_symbol=provider_symbol,
             raw_record_count=len(raw_resp.candles),
             http_status=raw_resp.http_status,
+            http_attempts=raw_resp.attempts_used,
             timestamp_convention=self._timestamp_convention.value,
             notes=tuple(notes),
         )
@@ -288,4 +334,5 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
             status=ResponseStatus.OK,
             provenance=provenance,
             validation_report=report,
+            sanitized_raw_payload=raw_resp.sanitized_payload,
         )

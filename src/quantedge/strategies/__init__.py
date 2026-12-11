@@ -5,6 +5,39 @@ Responsibilities (Phase 2+):
   emitting `TradingSignal` contracts across equities and multi-leg derivatives.
 
 Dependency boundaries:
-- Depends on `core`, `market_data`, and `features` (and optionally `models` read-only).
-- Must NOT place broker orders, access execution adapters, or bypass `risk`.
+- Depends on `core` and `market_data` (plus future `features` and read-only `models`).
+- Must NOT place broker orders, access warehouse/storage internals, or bypass `risk`.
 """
+
+from quantedge.strategies.contracts import (
+    CandleObservation,
+    ObservationBatch,
+    PortfolioView,
+    SignalDirection,
+    SignalLeg,
+    Strategy,
+    StrategyConfigurationError,
+    StrategyContext,
+    StrategyError,
+    StrategyState,
+    TradingSignal,
+    compute_deterministic_signal_id,
+)
+from quantedge.strategies.testing import BarCountProbeStrategy, MultiTimeframeProbeStrategy
+
+__all__ = [
+    "BarCountProbeStrategy",
+    "CandleObservation",
+    "MultiTimeframeProbeStrategy",
+    "ObservationBatch",
+    "PortfolioView",
+    "SignalDirection",
+    "SignalLeg",
+    "Strategy",
+    "StrategyConfigurationError",
+    "StrategyContext",
+    "StrategyError",
+    "StrategyState",
+    "TradingSignal",
+    "compute_deterministic_signal_id",
+]

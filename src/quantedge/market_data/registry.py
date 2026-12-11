@@ -21,11 +21,14 @@ from quantedge.market_data.exceptions import (
 from quantedge.market_data.instruments import (
     Exchange,
     Instrument,
+    InstrumentLifecycleEvent,
+    InstrumentLifecycleEventType,
     InstrumentSpecification,
+    InstrumentTradingStatus,
     InstrumentType,
 )
 
-SUPPORTED_REGISTRY_SCHEMA_VERSIONS = frozenset({"1.0.0"})
+SUPPORTED_REGISTRY_SCHEMA_VERSIONS = frozenset({"1.0.0", "1.1.0"})
 
 
 def _ranges_overlap(
@@ -194,10 +197,42 @@ class InstrumentRegistry:
             )
         return matches[0]
 
+    def lifecycle_events_for(self, instrument_id: str) -> tuple[InstrumentLifecycleEvent, ...]:
+        """Return ordered lifecycle events for `instrument_id`."""
+        return self.get(instrument_id).lifecycle_events
+
+    def trading_status_on(self, instrument_id: str, as_of: date) -> InstrumentTradingStatus:
+        """Return point-in-time listing/suspension/delisting status for `instrument_id`."""
+        return self.get(instrument_id).trading_status_on(as_of)
+
+    def resolve_successor_chain(self, instrument_id: str) -> tuple[str, ...]:
+        """Return ordered merger successor ID lineage without ever merging price series."""
+        visited: list[str] = [self.get(instrument_id).instrument_id]
+        seen: set[str] = {visited[0]}
+        cur_id = visited[0]
+        while True:
+            cur_inst = self.find(cur_id)
+            if cur_inst is None:
+                break
+            next_id: str | None = None
+            for ev in cur_inst.lifecycle_events:
+                if (
+                    ev.event_type == InstrumentLifecycleEventType.MERGER_SUCCESSOR
+                    and ev.successor_instrument_id is not None
+                ):
+                    next_id = ev.successor_instrument_id
+            if next_id is None or next_id in seen:
+                break
+            seen.add(next_id)
+            visited.append(next_id)
+            cur_id = next_id
+        return tuple(visited)
+
     def to_canonical_json(self) -> str:
         """Deterministically serialize the registry sorted by instrument_id."""
+        has_lifecycle = any(inst.lifecycle_events for inst in self._by_id.values())
         payload = {
-            "schema_version": "1.0.0",
+            "schema_version": "1.1.0" if has_lifecycle else "1.0.0",
             "instruments": [
                 inst.model_dump(mode="json")
                 for inst in sorted(self._by_id.values(), key=lambda item: item.instrument_id)

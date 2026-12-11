@@ -1,11 +1,136 @@
-"""Portfolio construction, capital allocation, and position accounting.
-
-Responsibilities (Phase 2+):
-- Translate `TradingSignal` objects into sized `OrderIntent` proposals.
-- Track positions, cash, realized/unrealized PnL, margin/collateral, and portfolio Greeks
-  using fixed-precision arithmetic.
+"""Portfolio construction proposals, cash/position ledgers, fees, sizing, and MTM valuation.
 
 Dependency boundaries:
-- Depends on `core` and `market_data`.
-- Must NOT place orders directly; all `OrderIntent` proposals must pass through `risk`.
+- Depends strictly on `core` and `market_data`.
+- Must NOT import `backtesting`, `execution`, `strategies`, `risk`, `storage`, or `api`.
 """
+
+from quantedge.portfolio.accounting import (
+    AccountingDiagnostics,
+    AccountingPolicy,
+    AccountingReport,
+    AtomicFillOutcome,
+    MarketValuationQuote,
+    PortfolioAccountant,
+    PositionSizingPolicy,
+)
+from quantedge.portfolio.cash_ledger import (
+    CashEntryType,
+    CashLedger,
+    CashLedgerEntry,
+    SettlementCalendar,
+    SettlementPolicy,
+)
+from quantedge.portfolio.contracts import (
+    INR_CURRENCY,
+    INR_PAISE_QUANTUM,
+    CashOverrunFillPolicy,
+    EquityHistoryRef,
+    ExecutionAtomicity,
+    FeeScheduleError,
+    HoldingIntent,
+    InsufficientCashError,
+    InsufficientInventoryError,
+    IntradayEodPolicy,
+    OrderIntent,
+    OrderIntentLeg,
+    OrderSide,
+    OrderType,
+    PortfolioEquitySnapshot,
+    PortfolioError,
+    PortfolioReconciliationError,
+    PortfolioValidationError,
+    ProductType,
+    SaleProceedsAvailabilityMode,
+    SettlementVerificationStatus,
+    SizingMethod,
+    StaleValuationPolicy,
+    TimeInForce,
+    UnsupportedCorporateActionError,
+    round_inr,
+)
+from quantedge.portfolio.equity_history import (
+    EQUITY_HISTORY_ARROW_SCHEMA,
+    EquityHistoryStreamWriter,
+    iter_equity_history_parquet,
+)
+from quantedge.portfolio.fees import (
+    EffectiveFeeSchedule,
+    FeeAggregationScope,
+    FeeComponentRule,
+    FeeComponentType,
+    FeeScheduleRegistry,
+    FeeScheduleVerification,
+    FeeSourceStatus,
+    ProductFeeMatrix,
+    TransactionCostBreakdown,
+    TransactionCostEngine,
+    build_synthetic_nse_equity_fee_schedule,
+)
+from quantedge.portfolio.position_ledger import (
+    AcquisitionLot,
+    PositionActionType,
+    PositionLedger,
+    PositionLedgerEntry,
+    PositionState,
+)
+
+__all__ = [
+    "EQUITY_HISTORY_ARROW_SCHEMA",
+    "INR_CURRENCY",
+    "INR_PAISE_QUANTUM",
+    "AccountingDiagnostics",
+    "AccountingPolicy",
+    "AccountingReport",
+    "AcquisitionLot",
+    "AtomicFillOutcome",
+    "CashEntryType",
+    "CashLedger",
+    "CashLedgerEntry",
+    "CashOverrunFillPolicy",
+    "EffectiveFeeSchedule",
+    "EquityHistoryRef",
+    "EquityHistoryStreamWriter",
+    "ExecutionAtomicity",
+    "FeeAggregationScope",
+    "FeeComponentRule",
+    "FeeComponentType",
+    "FeeScheduleError",
+    "FeeScheduleRegistry",
+    "FeeScheduleVerification",
+    "FeeSourceStatus",
+    "HoldingIntent",
+    "InsufficientCashError",
+    "InsufficientInventoryError",
+    "IntradayEodPolicy",
+    "MarketValuationQuote",
+    "OrderIntent",
+    "OrderIntentLeg",
+    "OrderSide",
+    "OrderType",
+    "PortfolioAccountant",
+    "PortfolioEquitySnapshot",
+    "PortfolioError",
+    "PortfolioReconciliationError",
+    "PortfolioValidationError",
+    "PositionActionType",
+    "PositionLedger",
+    "PositionLedgerEntry",
+    "PositionSizingPolicy",
+    "PositionState",
+    "ProductFeeMatrix",
+    "ProductType",
+    "SaleProceedsAvailabilityMode",
+    "SettlementCalendar",
+    "SettlementPolicy",
+    "SettlementVerificationStatus",
+    "SizingMethod",
+    "StaleValuationPolicy",
+    "TimeInForce",
+    "TransactionCostBreakdown",
+    "TransactionCostEngine",
+    "UnsupportedCorporateActionError",
+    "build_synthetic_nse_equity_fee_schedule",
+    "iter_equity_history_parquet",
+    "round_inr",
+]

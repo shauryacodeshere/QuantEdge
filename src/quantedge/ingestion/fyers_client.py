@@ -28,8 +28,8 @@ from quantedge.ingestion.exceptions import (
     ProviderResponseError,
 )
 from quantedge.ingestion.fyers_auth import FyersAuthService
-from quantedge.ingestion.http import HttpResponse, HttpTransport
-from quantedge.ingestion.rate_limiter import MultiWindowRateLimiter
+from quantedge.ingestion.http import HttpResponse, HttpTransport, HttpxTransport
+from quantedge.ingestion.rate_limiter import QuotaAttemptOutcome, RateLimiter
 
 _LOGGER = logging.getLogger("quantedge.ingestion.fyers")
 _AUTH_ERROR_CODES = frozenset({-8, -15, -16, -17})
@@ -46,6 +46,8 @@ class FyersHistoryRawResponse:
     request_id: str
     requested_at_utc: datetime
     received_at_utc: datetime
+    attempts_used: int = 1
+    sanitized_payload: dict[str, Any] | None = None
 
 
 def _parse_retry_after(headers: Any) -> float | None:
@@ -67,7 +69,7 @@ class FyersRestClient:
         *,
         auth_service: FyersAuthService,
         transport: HttpTransport,
-        rate_limiter: MultiWindowRateLimiter,
+        rate_limiter: RateLimiter,
         api_base_url: str = "https://api-t1.fyers.in",
         timeout_s: float = 15.0,
         max_retries: int = 3,
@@ -86,6 +88,18 @@ class FyersRestClient:
         self._jitter_fn = jitter_fn
         self._sleep_fn = sleep_fn
         self._now_fn = now_fn
+
+    @property
+    def max_retries(self) -> int:
+        """Return configured client retry count."""
+        return self._max_retries
+
+    @property
+    def uses_real_network_transport(self) -> bool:
+        """Return True when backed by live `HttpxTransport` or network transport marker."""
+        return isinstance(self._transport, HttpxTransport) or bool(
+            getattr(self._transport, "is_real_network_transport", False)
+        )
 
     def _compute_backoff(self, attempt: int, retry_after_s: float | None) -> float:
         base: float = float(self._backoff_base_s * (2**attempt))
@@ -168,7 +182,8 @@ class FyersRestClient:
 
         last_transient: Exception | None = None
         for attempt in range(self._max_retries + 1):
-            self._limiter.acquire()
+            attempts_used = attempt + 1
+            slot_id = self._limiter.acquire()
             requested_at = self._now_fn().astimezone(UTC)
             try:
                 resp = self._transport.request(
@@ -179,6 +194,12 @@ class FyersRestClient:
                     timeout_s=self._timeout_s,
                 )
             except ProviderNetworkError as exc:
+                self._limiter.finalize_reservation(
+                    slot_id,
+                    outcome=QuotaAttemptOutcome.AMBIGUOUS_NETWORK_ERROR,
+                    note=type(exc).__name__,
+                )
+                exc.http_attempts_used = attempts_used  # type: ignore[attr-defined]
                 last_transient = exc
                 _LOGGER.warning(
                     "Transient network error during FYERS history fetch",
@@ -190,6 +211,11 @@ class FyersRestClient:
                 raise
 
             received_at = self._now_fn().astimezone(UTC)
+            self._limiter.finalize_reservation(
+                slot_id,
+                outcome=QuotaAttemptOutcome.CONFIRMED_RESPONSE,
+                http_status=resp.status_code,
+            )
 
             if resp.status_code == 429:
                 retry_after = _parse_retry_after(resp.headers)
@@ -198,6 +224,7 @@ class FyersRestClient:
                 last_transient = ProviderRateLimitError(
                     "FYERS HTTP 429 rate limit exceeded.", retry_after_s=retry_after
                 )
+                last_transient.http_attempts_used = attempts_used  # type: ignore[attr-defined]
                 if attempt < self._max_retries:
                     self._sleep_fn(self._compute_backoff(attempt, retry_after))
                     continue
@@ -207,6 +234,7 @@ class FyersRestClient:
                 last_transient = ProviderResponseError(
                     f"FYERS transient server error (HTTP {resp.status_code})."
                 )
+                last_transient.http_attempts_used = attempts_used  # type: ignore[attr-defined]
                 if attempt < self._max_retries:
                     self._sleep_fn(self._compute_backoff(attempt, None))
                     continue
@@ -219,18 +247,23 @@ class FyersRestClient:
                     parse_int=Decimal,
                 )
             except json.JSONDecodeError:
-                raise ProviderResponseError(
+                err_malformed = ProviderResponseError(
                     f"Malformed JSON from FYERS history endpoint (HTTP {resp.status_code})."
-                ) from None
+                )
+                err_malformed.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                raise err_malformed from None
 
             if not isinstance(payload, dict):
-                raise ProviderResponseError(
+                err_nonobj = ProviderResponseError(
                     "Unexpected non-object JSON payload from FYERS history."
                 )
+                err_nonobj.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                raise err_nonobj
 
             status_flag = payload.get("s")
             if resp.status_code != 200 or status_flag == "error":
                 err = self._classify_error(resp, payload)
+                err.http_attempts_used = attempts_used  # type: ignore[attr-defined]
                 if isinstance(err, ProviderRateLimitError) and attempt < self._max_retries:
                     if err.retry_after_s is not None:
                         self._limiter.record_retry_after(err.retry_after_s)
@@ -256,30 +289,49 @@ class FyersRestClient:
                     request_id=request_id,
                     requested_at_utc=requested_at,
                     received_at_utc=received_at,
+                    attempts_used=attempts_used,
+                    sanitized_payload={
+                        "s": "no_data",
+                        "symbol": symbol,
+                        "resolution": resolution,
+                        "candles": [],
+                    },
                 )
 
             if status_flag != "ok":
-                raise ProviderResponseError(
+                err_status = ProviderResponseError(
                     f"Unexpected FYERS history status flag: {status_flag!r}"
                 )
+                err_status.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                raise err_status
 
             raw_candles = payload.get("candles")
             if not isinstance(raw_candles, list):
-                raise ProviderResponseError("FYERS history 'candles' field must be a list.")
+                err_list = ProviderResponseError("FYERS history 'candles' field must be a list.")
+                err_list.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                raise err_list
 
             parsed_rows: list[tuple[Decimal, ...]] = []
             for row in raw_candles:
                 if not isinstance(row, list) or len(row) < 6:
-                    raise ProviderResponseError("Malformed candle row in FYERS history payload.")
+                    err_row = ProviderResponseError(
+                        "Malformed candle row in FYERS history payload."
+                    )
+                    err_row.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                    raise err_row
                 try:
                     decimals = tuple(
                         item if isinstance(item, Decimal) else Decimal(str(item))
                         for item in row[:6]
                     )
                 except Exception as exc:
-                    raise ProviderResponseError("Non-numeric field in FYERS candle row.") from exc
+                    err_num = ProviderResponseError("Non-numeric field in FYERS candle row.")
+                    err_num.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                    raise err_num from exc
                 if any(not val.is_finite() for val in decimals):
-                    raise ProviderResponseError("Non-finite numeric value in FYERS candle row.")
+                    err_fin = ProviderResponseError("Non-finite numeric value in FYERS candle row.")
+                    err_fin.http_attempts_used = attempts_used  # type: ignore[attr-defined]
+                    raise err_fin
                 parsed_rows.append(decimals)
 
             _LOGGER.info(
@@ -299,6 +351,13 @@ class FyersRestClient:
                 request_id=request_id,
                 requested_at_utc=requested_at,
                 received_at_utc=received_at,
+                attempts_used=attempts_used,
+                sanitized_payload={
+                    "s": "ok",
+                    "symbol": symbol,
+                    "resolution": resolution,
+                    "candles": [[str(v) for v in row] for row in parsed_rows],
+                },
             )
 
         if last_transient is not None:

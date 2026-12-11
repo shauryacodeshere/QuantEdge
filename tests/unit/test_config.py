@@ -195,3 +195,17 @@ def test_safe_summary_never_exposes_secret_values() -> None:
     assert "dummy-secret-key-456" not in serialized
     assert summary["fyers_credentials_configured"] is True
     assert settings.get_secret_values() == ("dummy-app-id-123", "dummy-secret-key-456")
+
+
+@pytest.mark.unit
+def test_real_ingestion_and_archival_flags_fail_closed_in_phase_1c2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUANTEDGE_INGESTION_ALLOW_REAL_PROVIDER_EXECUTION", "true")
+    with pytest.raises(ConfigurationError, match=r"disabled in Phase 1C\.2"):
+        load_settings(env_file=tmp_path / "missing.env")
+    monkeypatch.delenv("QUANTEDGE_INGESTION_ALLOW_REAL_PROVIDER_EXECUTION", raising=False)
+
+    monkeypatch.setenv("QUANTEDGE_INGESTION_ALLOW_REAL_PROVIDER_ARCHIVAL", "true")
+    with pytest.raises(ConfigurationError, match=r"disabled in Phase 1C\.2"):
+        load_settings(env_file=tmp_path / "missing.env")

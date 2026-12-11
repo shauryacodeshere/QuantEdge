@@ -342,3 +342,149 @@ Provider-independent ingestion ports keep external API payloads strictly isolate
     - Recent Dec 2026 `1m` responses emit **385 bars/day** (`09:15–15:29 IST` = 375 regular bars, plus `15:30–15:39 IST` = 10 post-close bars where `15:30` carries closing volume and `15:31–15:39` are flat synthetic `volume=0` / index `volume=None` bars); Dec 2025 `1m` responses emitted 375 bars (`09:15–15:29 IST`). Adapter preserves raw bars and `validate_candles(..., calendar=...)` quarantines post-close bars as `OUTSIDE_SESSION_BOUNDS`.
     - `1d` epochs arrive at **midnight UTC (`00:00:00 UTC` = `05:30:00 IST`)** on the trading date and are mapped by `FyersHistoricalDataProvider` to verified `ExchangeCalendar` session bounds (or default NSE `09:15–15:30 IST` bounds when unverified) with explicit `timestamp_provenance`.
     - Standard plan `1m` history enforces a **~365-day rolling depth limit** (returning `HTTP 422, code=-50` at 366 days ago, `200 OK` at 364 days ago), whereas `1d` history succeeded back 3+ years (`2023-11-09` to `2023-12-08`).
+
+---
+
+## 4. Historical Warehouse Storage Contracts (`quantedge.storage`, Phase 1C.1)
+
+- **Logical Layers (`WarehouseLayer`):**
+  - `bronze`: Raw provider payloads & strictly secret-free request metadata (`BronzePayloadSpec` rejects credential/header/token keys).
+  - `silver`: Canonical validated OHLCV candles (`CANDLE_POLARS_SCHEMA`, `Int64 * 10_000`), partitioned by `(dataset_id, dataset_version, timeframe, adjustment_status, period, bucket_id)`.
+  - `gold`: Derived research datasets and aggregates (`GoldDatasetSpec` / `GoldStore`).
+  - `quarantine`: Dirty/rejected batches (`*.parquet` + `*.reasons.json` + SQLite `quarantine_events`) and isolated recovery artifacts (`quarantine/recovery/`).
+  - `staging`: Temporary `.parquet.tmp` artifacts invisible to queries during publication.
+- **Immutable Files vs Mutable Working Datasets vs Sealed Research Snapshots:**
+  - *Physical Parquet Files:* Write-once and immutable once written; never overwritten in place.
+  - *Mutable Working Datasets (`DatasetLifecycleState.BUILDING`):* Accept validated incremental appends (`write_silver_candles`) with matching `(layer, source, adjustment_status, candle_schema_version, parent_version, instrument_buckets, daily_buckets)`.
+  - *Sealed Research Snapshots (`DatasetLifecycleState.SEALED`):* Frozen via `seal_dataset()` with deterministic `snapshot_digest` (SHA-256 over sorted committed manifest metadata), `manifest_count`, and `sealed_at_utc`. Sealed snapshots reject any further writes (`WarehouseConflictError`) and can be enforced via `CandleQuery(require_sealed=True)`.
+- **Logical Identity, Content Equality & Version Lineage:**
+  - **Logical candle key:** `(instrument_id, timeframe, bar_open_time, bar_close_time, adjustment_status)`.
+  - **Content equality (deduplication vs conflict):** Includes all OHLCV values, `availability_time`, `availability_source`, `timestamp_provenance`, `source`, `is_complete`, `schema_version`, and sorted `quality_flags`; excludes volatile `ingestion_time`. Differing values or availability/provenance metadata on any overlapping key trigger `WarehouseConflictError`.
+  - **Parent lineage (`parent_version`):** Explicitly `inherits_parent_records = False` — creating a revised `dataset_version` stores only explicitly published records and does not implicitly inherit or mutate parent records.
+- **SQLite Operational Catalog (`catalog.sqlite`, schema `1.1.0`):**
+  - Stores `datasets` (lifecycle, health, bucket layout, snapshot digest), `partitions`, `publication_batches` (multi-partition atomicity + batch idempotency), `file_manifests` (`sha256_checksum`, `content_digest`, `publication_state`), `file_instruments`, and `quarantine_events` — never candle rows.
+  - Enforces `PRAGMA foreign_keys = ON`, configurable `WAL` + `synchronous = FULL`, `BEGIN IMMEDIATE`, and POSIX `fcntl.flock` single-writer lock (local-host filesystem assumed; unsafe on NFS).
+- **Atomic Batch Publication, Recovery & Integrity-Aware Querying (`HistoricalWarehouse`):**
+  - Multi-partition writes register a `STAGING` batch -> stage & `fsync` all files -> move all files (`os.replace`) -> atomically commit all manifests + `file_instruments` + batch in one SQLite transaction. Incomplete interrupted batches never become partially visible and are abandoned non-destructively into `quarantine/recovery/`.
+  - `CandleQuery.integrity_mode` defaults to `CHECKSUM` (verifying existence, exact size, and SHA-256 on pruned query files without hashing unrelated warehouse files) with an optional `FAST_STAT` mode; queries refuse `CORRUPTED` or unrecovered `STAGING` datasets with `WarehouseCorruptionError`.
+- **Governance Ledger (`GovernanceStatus`):** Every dataset explicitly records unresolved external requirements (`fyers_licensing_verified=False`, `cash_dividend_adjustment_verified=False`, `raw_execution_prices_available=False`, `historical_constituents_verified=False`, `official_nse_calendar_verified=False`).
+
+---
+
+## 5. Resumable Ingestion & Bronze Archival Contracts (`Phase 1C.2`)
+
+- **Deterministic Planning (`quantedge.ingestion.planner`):**
+  - `IngestionPlanSpec` & `IngestionPlan`: Operates over canonical half-open `[start_time_utc, end_time_utc)` bounds, clamps out active/future candles via `compute_unfinished_candle_cutoff_utc()`, splits at `Instrument.specification_on()` symbol boundaries, translates inclusive provider epochs (`translate_interval_to_provider_epochs`), and records `coverage_verified = False`.
+- **Job Lifecycle State Machine (`quantedge.ingestion.jobs`):**
+  - `JobStatus`: `PENDING`, `RUNNING`, `RETRY_SCHEDULED`, `COMPLETED`, `PARTIAL_OR_QUALITY_BLOCKED`, `NO_DATA`, `PERMANENTLY_FAILED`, `AUTH_BLOCKED`, `CANCELLED` governed by `ALLOWED_JOB_TRANSITIONS`.
+  - Persists interval provenance, fenced worker leases (`lease_owner`, `lease_expires_at_utc`, monotonic `lease_token`), durable pre-dispatch attempt debits, `attempt_count / max_attempts`, `next_retry_at_utc`, sanitized `FailureCategory`, returned vs published row counts and UTC bounds, `bronze_artifact_id`, `warehouse_batch_id`, `quarantine_id`, and `validation_summary`.
+  - **Quality-Gate Separation & Recovery Classification:** HTTP `200 OK` responses containing rejected or quarantined rows (`flagged_df.height > 0` or zero clean rows) transition to `PARTIAL_OR_QUALITY_BLOCKED` rather than `COMPLETED`, and post-Silver crash reconciliation (`reconcile_interrupted_jobs`) preserves `PARTIAL_OR_QUALITY_BLOCKED` via `quarantine_events.write_idempotency_key` and `checkpoint_pre_publish`; empty responses transition to `NO_DATA` without inferring market holidays.
+- **Persistent Quota Accounting (`quantedge.ingestion.rate_limiter`):**
+  - `PersistentSQLiteRateLimiter` tracks `QuotaAttemptOutcome` (`RESERVED_INFLIGHT`, `CONFIRMED_RESPONSE`, `AMBIGUOUS_NETWORK_ERROR`, `CANCELLED_BEFORE_SEND`) in `ingestion_ops.sqlite` across restarts, honoring persisted `Retry-After` cooldowns and monotonic high-water `clock_watermark` rollback protection.
+- **Bronze Archival & Lineage (`quantedge.storage`, catalog schema `1.2.0`):**
+  - `BronzeArchiveRequest` (`is_synthetic_or_mocked=False` default, `payload_fidelity="CANONICAL_SANITIZED_DECIMAL_JSON"`), `BronzeArtifactRecord`, `BronzeArchiveResult` (`ARCHIVED` | `IDEMPOTENT_REUSED`): Store canonical secret-free Decimal-preserved JSON under `warehouse_root/bronze/` (distinct from byte-for-byte original HTTP wire payloads; rejects binary `float` inside `candles`, credential keys, and bearer/header strings via `validate_bronze_safe_value`), preserve distinct provider revisions via `(request_key, payload_sha256)`, and link into Silver `publication_batches.bronze_artifact_id`.
+  - Real provider archival and execution fail closed in `AppSettings` and `IngestionOrchestrator` (even against spoofed `provider_is_mocked=True` over `HttpxTransport`). Non-destructive catalog migration (`1.1.0 -> 1.2.0`) preserves all Phase 1C.1 data in place.
+
+---
+
+## 6. Historical Reference Data & Point-in-Time Contracts (`Phase 1C.3`)
+
+- **Exchange Sessions & Calendar Coverage (`quantedge.market_data.sessions`):**
+  - `ExchangeSessionSegment`, multi-segment `SessionSchedule`, `CalendarDayStatus` (`VERIFIED_TRADING`, `KNOWN_CLOSED_WEEKEND`, `KNOWN_CLOSED_HOLIDAY`, `KNOWN_CLOSED_EXCEPTIONAL`, `MISSING_CALENDAR_COVERAGE`), `ExchangeCalendar.from_revision_log()`, `describe_date()`, `has_full_coverage()`, and `SessionClassification` (`REGULAR_SESSION`, `SPECIAL_SESSION`, `POST_CLOSE`, `UNKNOWN_SESSION`).
+  - `validate_candles()` rejects bars inside midday gaps of multi-segment sessions (`OUTSIDE_SESSION_BOUNDS`), and `filter_regular_session_candles()` isolates regular-session research subsets while preserving raw `POST_CLOSE_SESSION` (`15:30–15:39 IST`) provider records untouched.
+  - `FyersHistoricalDataProvider` defaults to `allow_unverified_daily_fallback=False`, raising `InvalidHistoryRequestError` when `1d` candles arrive without verified `ExchangeCalendar` coverage (or `ProviderResponseError` on verified closed dates); diagnostic opt-in (`allow_unverified_daily_fallback=True`) explicitly attaches `UNVERIFIED_CALENDAR_DATE`.
+- **Instrument Lifecycle Events (`quantedge.market_data.instruments` schema `1.1.0`):**
+  - `InstrumentLifecycleEvent` (`LISTING`, `SYMBOL_CHANGE`, `TEMPORARY_SUSPENSION`, `RESUMPTION`, `DELISTING`, `MERGER_SUCCESSOR`) and `InstrumentTradingStatus` (`ACTIVE`, `PRE_LISTING`, `TEMPORARILY_SUSPENDED`, `DELISTED`, `MERGED_TERMINATED`) preserve stable `instrument_id` identities, distinguish temporary halts from permanent exit, retain merger lineage (`resolve_successor_chain`) without auto-merging predecessor/successor price series, and enforce termination/suspension checks in `IngestionPlanner`.
+- **Corporate Action Ledger (`quantedge.reference_data.corporate_actions`):**
+  - `CorporateActionRecord` (`SPLIT`, `REVERSE_SPLIT`, `BONUS`, `CASH_DIVIDEND`, `RIGHTS`, `MERGER_DEMERGER`, `OTHER_UNSUPPORTED`) stores `announcement_date`, `ex_date`, `record_date`, `effective_date`, `availability_time_utc` (never substituted with `ingestion_time_utc`), exact positive share ratios / `Decimal` cash amounts, and revision logs.
+  - Pure `Fraction` calculations compute backward factors cleanly for splits/bonuses while refusing invented formulas for rights/mergers and keeping cash dividends separated in `TOTAL_RETURN_RESEARCH`. `adjust_raw_candles()` creates a separate `SPLIT_ADJUSTED` research DataFrame from `RAW` input only, blocking automatic adjustment of `AdjustmentStatus.UNVERIFIED` data and blocking double adjustment.
+- **Point-in-Time Historical Index Constituents (`quantedge.reference_data.constituents`):**
+  - `IndexConstituentRecord` and `IndexCoverageWindow` separate effective membership intervals from `availability_time_utc`, reject overlapping contradictory intervals (`ReferenceConflictError`), and require explicit complete coverage unless explicitly relaxed (`ReferenceCoverageError`).
+- **Operational Reference Repository & Governance (`reference_data.sqlite` schema `1.0.0`):**
+  - Stores revisioned calendars, corporate actions, constituents, coverage windows, lifecycle events, `SourceGovernanceRecord` (all permissions default `False`, verification status `UNVERIFIED`, evidence required for any `True`), and SHA-256 `ReferenceSnapshot` records propagated into `GovernanceStatus.reference_snapshot_id` (`is_authoritative_research_ready=False` whenever any blocker or synthetic flag exists).
+
+---
+
+## 7. Data Quality, Coverage Reconciliation & Readiness Contracts (`Phase 1C.4`)
+
+- **Expected Coverage (`quantedge.quality.expected_coverage`):**
+  - `ExpectedCoverageSummary` separates `verified_expected_bars` (strictly over verified active trading dates) from `total_expected_bars` (explicitly `None` whenever `unknown_calendar_days > 0`, never fabricating weekday schedules). Multi-segment/shortened sessions and incomplete active sessions (`open_utc < as_of_utc < close_utc`) clip accurately without generating artificial candles.
+  - `IngestionPlanner` defaults to `SuspensionPolicy.EXCLUDE`, splitting around temporary suspensions cleanly into `SuspendedIntervalExclusion` metadata while still rejecting pre-listing, permanent `DELISTED`, `MERGED_TERMINATED`, and wholly suspended ranges.
+- **Point-in-Time Reference Revision Semantics:**
+  - `CorporateActionLedger.records_known_as_of()`, `HistoricalConstituentRegistry.records_known_as_of()`, and `ExchangeCalendar.describe_date_as_of()` / `calendar_as_of()` select the highest revision per `(id, trading_date)` whose `availability_time_utc <= known_as_of_utc`, ensuring later revisions neither erase earlier revisions nor leak backward.
+- **Reconciliation & Non-Overlapping Taxonomy (`quantedge.quality.reconciler`):**
+  - `IntervalClassification`: `EXPECTED_AND_PRESENT`, `EXPECTED_BUT_MISSING`, `REJECTED_OR_QUARANTINED` (in-session shortfall only), `PROVIDER_REPORTED_NO_DATA`, `KNOWN_MARKET_CLOSURE`, `KNOWN_INSTRUMENT_SUSPENSION`, `UNEXPECTED_OR_OUT_OF_SESSION`, and `UNKNOWN_OR_UNRESOLVED`. Active expected bars partition cleanly (`present + in_session_quarantined + provider_no_data + unexplained_missing == verified_expected_candles`) without double-counting `POST_CLOSE_SESSION` quarantine rows.
+  - `MissingIntervalDiagnostic` classifies missing intervals via `MissingCauseCategory` (`INGESTION_NOT_ATTEMPTED`, `INGESTION_JOB_FAILED`, `QUARANTINED_OR_REJECTED`, `PROVIDER_NO_DATA_AMBIGUOUS`, `CALENDAR_UNVERIFIED`, `UNRESOLVED_WITHIN_COMPLETED_JOB`) without equating `NO_DATA` with market holidays.
+- **Data Quality Metrics, Research Readiness & Report Store (`quantedge.quality`):**
+  - `DatasetQualityMetrics`, `InstrumentQualityMetrics`, `SessionQualityMetrics`: expose `expected_candles`, `coverage_pct` (both strictly `None` when calendar gaps exist), duplicates, conflicts, invalid OHLCV, out-of-session, unknown availability, unverified adjustments, and reference coverage completeness.
+  - `ResearchReadinessAssessment` across 5 distinct `ResearchPurpose` profiles (`EXPLORATORY_ANALYSIS`, `REPRODUCIBLE_BACKTESTING`, `POINT_IN_TIME_STRATEGY_RESEARCH`, `EXECUTION_PRICE_SIMULATION`, `TOTAL_RETURN_RESEARCH`), failing closed on synthetic fixtures, unsealed sets, unverified governance, missing availability/constituents/dividends, or non-raw execution series.
+  - `QualityReportStore`: persists immutable SHA-256-verified `DatasetReconciliationReport` revisions (schema `1.1.0`, `readiness_policy_version = "1.1.0"`) under `warehouse_root/gold/quality_reports/<dataset_id>/<dataset_version>/` (`QualityReportRevisionEntry`, `manifest_index.json`), freezing `calendar_as_of_utc`, `lifecycle_as_of_utc`, `quarantine_evidence_ids`, `ingestion_evidence` (`IngestionJobEvidenceRecord`), and `ingestion_evidence_sha256` inside both the payload and `report_id` hash so later job mutations cannot alter report interpretation, refusing tampered or missing files (`QualityReportIntegrityError`).
+
+---
+
+## 8. Parquet Compaction & Controlled Pilot Contracts (`Phase 1C.5A`)
+
+- **Compaction Planning & Lineage (`quantedge.storage.compaction`):**
+  - `CompactionPolicyConfig`: enforces `target_file_size_bytes <= max_input_batch_bytes <= max_memory_budget_bytes`, `min_eligible_file_count >= 2`, `max_input_file_count`, and `dry_run`.
+  - `CompactionPlan` / `PartitionCompactionPlan` / `CompactionGroupPlan`: groups only manifests sharing identical `partition_key` (`timeframe / adjustment_status / period / bucket_id`), `source`, and `candle_schema_version`; partitions below `min_eligible_file_count` remain `CARRY_FORWARD` so the compacted snapshot stays 100% self-contained (`inherits_parent_records=False`, `parent_version=source_version`). Estimated file-count reductions include an explicit `estimate_disclaimer`.
+  - `EquivalenceVerificationReport`: checks canonical schema, exact row counts, unique `(instrument_id, timeframe, bar_open_time, bar_close_time, adjustment_status)` keys (`0` duplicates), instrument/time coverage boundaries, order-independent canonical per-instrument XOR/SUM digest (`source_logical_digest == target_logical_digest`), and exact DuckDB `EXCEPT ALL` multiset diff (`multiset_diff_row_count == 0`). Destination `SEALED` status is granted strictly *after* equivalence passes; research-readiness reports must be recomputed cleanly for the new version rather than copied.
+- **Controlled Pilot & FYERS Written Governance Mapping (`quantedge.ingestion.pilot`, `configs/pilot_fyers_standard.toml`):**
+  - `FyersGovernanceChecklistItem` (`FyersGovernancePermissionKey`): explicitly maps FYERS written responses for local historical storage, post-subscription retention, personal backtesting/ML, private cloud storage, raw price availability, corporate-action formulas, historical volume adjustment, and `15:30–15:39 IST` post-close origin to `GovernanceStatus` and `SourceGovernanceRecord` (all strictly `False` / `UNVERIFIED` until written `written_reference_id` + `verified_at_utc` are recorded).
+  - `ControlledPilotSpec` & `PilotPreflightReport`: binds `RELIANCE`, `TCS`, `HDFCBANK`, `SBIN`, `INFY`, `NIFTY50`, `20` verified completed trading sessions, `1m` & `1d`, Standard quota (`4/s, 40/m, 4,000/d`), `max_http_attempts=200`, `AdjustmentStatus.UNVERIFIED`, explicit `PilotAbortConditions`, and hard real-execution/archival locks.
+
+---
+
+## 9. Backtesting Replay, Signal, OrderIntent & External Calendar References (`Phase 2A`)
+
+- **Strategy & Observation Contracts (`quantedge.strategies`):**
+  - `CandleObservation` (`@dataclass(frozen=True, slots=True)`): carries `instrument_id`, `timeframe`, UTC `bar_open_time_utc`, `bar_close_time_utc`, `event_time_utc`, `availability_time_utc`, `availability_source`, `effective_availability_time_utc`, fixed-point `Int64 * 10_000` prices (`open_scaled`..`close_scaled` with `.open_decimal()`..`.close_decimal()` accessors), nullable `volume`, `is_complete`, sorted `quality_flags`, and replay `sequence_number`.
+  - `ObservationBatch`: groups all simultaneous observations sharing `decision_time_utc == effective_availability_time_utc` without splitting across streaming chunk boundaries.
+  - `TradingSignal` / `SignalLeg`: immutable Pydantic v2 contract requiring UTC causality (`earliest_executable_time_utc >= decision_time_utc >= event_time_utc`), finite `Decimal` conviction in `[0, 1]`, and non-tradable `INDEX` exclusion.
+- **Portfolio Proposal Contracts (`quantedge.portfolio.contracts`):**
+  - `OrderIntent` / `OrderIntentLeg`: immutable Pydantic v2 boundary contracts separating portfolio sizing proposals (`execution_mode` restricted from `RESEARCH`, `Decimal` notional/margin/max-slippage caps, `earliest_executable_time_utc >= processing_time_utc >= event_time_utc`) from Phase 2B accounting and `risk`/`execution`. Boundary ordering enforces `bar_open_time_utc < bar_close_time_utc <= availability_time_utc <= decision_time_utc <= earliest_executable_time_utc <= future_fill_time_utc`.
+- **Replay & Reproducibility Contracts (`quantedge.backtesting`):**
+  - `BacktestConfig`, `BacktestSimulationPolicy`, `ExecutionTimingPolicy`, `ResearchRunMode` (`SYNTHETIC_EXPLORATORY` vs `RESEARCH_DIAGNOSTIC` vs `AUTHORITATIVE_BACKTEST` blocking synthetic/unverified data, diagnostic bypass flags `ALLOW_UNVERIFIED_CALENDAR` / `exclude_post_close=False` / `FAST_STAT` / `allow_unknown_availability=True`, missing/stale/non-ready `QualityReportStore` reports, and dirty Git working trees), `AvailabilityPolicy` (`OBSERVED_ONLY` vs `ESTIMATED_POLICY_ALLOWED`), `SessionFilterPolicy`, `SimulationClockSnapshot`, `DatasetSnapshotRef`, `QualityReportRef`, `SourceIdentityRecord` (`git_commit_sha`, `working_tree_dirty`, `dirty_paths_count`, `source_code_sha256`, `lockfile_sha256`, `combined_source_digest` excluding credentials/secrets/datasets/personal files), `ReproducibilityManifest`, `ReplayStateSnapshot`, `SimulationDiagnostics`, `BacktestRunIdentity` (separating unique `run_id` + wall clocks from deterministic `result_fingerprint_sha256`), and `BacktestReplayResult`.
+- **Candidate NSE Holiday Circular References (Unverified / Not Yet Downloaded):**
+  - Candidate annual NSE holiday circulars tracked for Phase 1C.5B/C: `2021: NSE/CMTR/46623`, `2022: NSE/CMTR/50560`, `2023: NSE/CMTR/54757`, `2024: NSE/CMTR/59722`, `2025: NSE/CMTR/65587`.
+  - **Caveat:** Annual holiday circulars alone are insufficient for authoritative historical calendar coverage; subsequent amendments, rescheduled settlement/trading days, Muhurat sessions, and exceptional closures or special Saturday trading sessions must also be acquired and verified before unlocking authoritative research datasets.
+
+---
+
+## 10. Order Lifecycle, Fill, Slippage & Liquidity Contracts (`Phase 2B`)
+
+- **Portfolio Proposal Extension (`quantedge.portfolio.contracts`):**
+  - `OrderType` includes `MARKET`, `LIMIT`, `STOP_MARKET`, and `STOP_LIMIT`; `OrderIntentLeg.stop_price` (`Decimal | None`) is required on stop orders, forbidden on `MARKET`, and checked alongside `limit_price`.
+- **Simulated Order & Fill Contracts (`quantedge.backtesting.orders`):**
+  - `OrderStatus`: `CREATED`, `ACCEPTED`, `OPEN`, `TRIGGER_PENDING`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, `REJECTED`, `EXPIRED` with `ALLOWED_ORDER_TRANSITIONS` and `TERMINAL_ORDER_STATUSES` enforced fail-closed by `OrderStateMachine`.
+  - `SimulatedOrder`: immutable `BACKTEST`-only order state tracking exact `Decimal` limit/stop/`tick_size`/`average_fill_price`, `lot_size`, `requested_quantity`, `filled_quantity`, `remaining_quantity`, optional `exit_coordination_group`, `processed_fill_ids`, and `earliest_executable_time_utc` (`>= accepted_at_utc`).
+  - `FillRecord`: immutable fill event storing `Decimal` `reference_price`, `execution_price`, `slippage_per_share`, `gross_notional` (gross before Phase 2C brokerage/taxes), `bar_open_time_utc`, `bar_close_time_utc`, `fill_time_utc` (bar-level opportunity), `recognized_at_utc` (`>= max(bar.effective_availability_time_utc, fill_time_utc)`), `visible_to_strategy_at_utc` (`>= recognized_at_utc`), `is_partial`, `is_opening_gap_fill`, `is_outside_bar_range`, and explicit `assumption_note`.
+  - `ExecutionDiagnostics` & `ExecutionReport`: surface deterministic fill, rejection, cancellation, expiry, stop activation, gap trigger/limit, pre-eligibility bar skips, incomplete/zero-volume/session skips, duplicate-bar skips, inventory reservation rejections / fill-time caps / coordinated exit cancellations, out-of-bar-range fills/rejections, liquidity partial rationing, and all ambiguous intrabar event counters.
+- **Replay Metadata & Fingerprints (`quantedge.backtesting.contracts`, Phase 2B Audit):**
+  - `BacktestConfig.execution_policy` (`SimulationExecutionPolicy`) participates in `BacktestConfig.config_digest()`, `ReproducibilityManifest.execution_policy_digest`, and `BacktestReplayResult.execution_fingerprint_sha256` + `result_fingerprint_sha256`, failing closed under `AUTHORITATIVE_BACKTEST` on optimistic ambiguity/touch/post-close/unreserved settings.
+- **Slippage & Liquidity Contracts (`quantedge.backtesting.slippage`, `quantedge.backtesting.liquidity`):**
+  - `SlippageModel` / `ZeroSlippageModel` / `FixedBpsSlippageModel` / `TickBasedSlippageModel`: pure `Decimal` adverse pricing with `ROUND_CEILING` (`BUY`) and `ROUND_FLOOR` (`SELL`) tick alignment clamped cleanly within `limit_price`, paired with `OutOfRangeFillPricePolicy` (`ALLOW_AND_RECORD`, `CLAMP_TO_BAR_RANGE`, `REJECT_FILL`).
+  - `LiquidityPolicy` & `BarLiquidityAllocator`: per-`(instrument_id, bar_open_time_utc)` share pool (`floor(bar.volume * max_volume_participation)`, strictly `0` when `volume is None` / `<= 0` / `not is_complete`) shared sequentially via `FIFO_SUBMISSION` across competing orders. Explicit disclaimer notes that OHLC bar volume participation models cap total simulated share volume rather than inferring L2 queue positions.
+
+---
+
+## 11. Portfolio Accounting, Transaction Cost & Read-Only View Contracts (`Phase 2C`)
+
+- **Currency, Product & Accounting Policy Contracts (`quantedge.portfolio.contracts`, `quantedge.portfolio.accounting`):**
+  - `INR_CURRENCY = "INR"`, `INR_PAISE_QUANTUM = Decimal("0.01")`, and `round_inr()` (`Decimal.quantize` with explicit `ROUND_HALF_UP`) govern every cash, cost, cost-basis, and equity amount; `OrderIntent.product_type: ProductType | None` (`DELIVERY` / `INTRADAY`) cleanly propagates product intent through `OhlcExecutionSimulator`.
+  - `AccountingPolicy`: configures `initial_capital` (`Decimal > 0`), `base_currency="INR"`, `default_product_type`, `holding_intent`, `settlement_policy` (`SaleProceedsAvailabilityMode`: `T_PLUS_1_RESTRICTED` [synthetic default, verification required for authoritative use], `PARTIAL_IMMEDIATE_80PCT`, `IMMEDIATE_RESEARCH_ASSUMPTION`; `settlement_lag_trading_days`, measured in covered clearing business days with an explicit settlement calendar), `overrun_fill_policy` (`CashOverrunFillPolicy`: `REJECT_FILL` / `REDUCE_QUANTITY_TO_AVAILABLE`), `intraday_eod_policy` (`IntradayEodPolicy`: `REJECT_OVERNIGHT_CARRY` / `FORCE_LIQUIDATE_AT_ELIGIBLE_BAR` / `CONVERT_TO_DELIVERY_AND_RECONCILE` [rejected]), `stale_valuation_policy` (`StaleValuationPolicy`: `CARRY_LAST_ELIGIBLE_AND_FLAG` / `REQUIRE_FRESH_WITHIN_WINDOW_OR_FAIL`), and `buy_reservation_slippage_buffer_bps` / `fee_cushion_bps`. `AccountingPolicy` participates in `BacktestConfig.config_digest()`, `ReproducibilityManifest.accounting_policy_digest`, and `result_fingerprint_sha256`.
+  - `AUTHORITATIVE_BACKTEST` Fail-Closed Gates: rejects `AdjustmentStatus != RAW`, unverified/missing fee schedules (`FeeSourceStatus != VERIFIED`), and `SaleProceedsAvailabilityMode.IMMEDIATE_RESEARCH_ASSUMPTION`.
+- **Transaction Cost Contracts (`quantedge.portfolio.fees`):**
+  - `FeeSourceStatus` (`SYNTHETIC_TEST`, `VERIFIED`, `UNVERIFIED`), `FeeAggregationScope` (`PER_FILL`, `PER_ORDER_CAP`, `PER_INSTRUMENT_DAY`), `FeeComponentType` (`BROKERAGE`, `STT`, `EXCHANGE_TXN`, `SEBI`, `GST`, `STAMP_DUTY`, `DP_CHARGES`, `ADDITIONAL`), `EffectiveFeeSchedule` + `FeeScheduleRegistry` (effective date validation, overlap rejection, `VERIFIED` gating), `TransactionCostBreakdown` (separating explicit fee components from `slippage_attribution_inr` so slippage is **never** double-counted in cash), and stateful `TransactionCostEngine` (`snapshot_state` / `restore_state` for atomic rollback, incremental per-order brokerage cap enforcement across partial fills, once-per-instrument-sell-day DP charge deduction, and GST excluding STT & stamp duty). `build_synthetic_nse_equity_fee_schedule()` explicitly marks parameters as `FeeSourceStatus.SYNTHETIC_TEST` (non-authoritative).
+- **Cash, Position & Equity Ledger Contracts (`quantedge.portfolio.cash_ledger`, `position_ledger`, `accounting`, `strategies.contracts`):**
+  - `CashLedger` (`CashLedgerEntry` types: `INITIAL_CAPITAL`, `BUY_RESERVATION`, `RESERVATION_RELEASE`, `BUY_SETTLEMENT`, `SELL_PROCEEDS_CREDIT`, `TRANSACTION_COST`, `SETTLEMENT_RELEASE`): tracks `total_cash`, `reserved_cash`, `unsettled_cash`, and `available_cash = total_cash - reserved_cash - unsettled_cash`, rejecting negative free cash/overdrafts and enforcing `opening_capital + sum(cash_flows) == total_cash` (documented as a simplified research cash/settlement ledger, not a full broker clearing/margin ledger).
+  - `PositionLedger` (`PositionState`, `AcquisitionLot`, `PositionLedgerEntry`): enforces long-only equities, tracks `weighted_avg_price` (`4dp` internal display), `remaining_acquisition_cost` (`2dp`), `remaining_acquisition_fees` (`2dp`, pro-rata allocated across partial exits with exact remainder on full liquidation), `gross_realized_pnl`, `net_realized_pnl`, and retains immutable `AcquisitionLot`s for future FIFO/tax extension.
+  - `PortfolioEquitySnapshot`, `AccountingDiagnostics`, `AtomicFillOutcome`, `AccountingReport`, and `PortfolioView` (`quantedge.strategies.contracts`, strictly read-only `as_of_utc <= current_time_utc` snapshot exposed on `StrategyContext.portfolio_snapshot`).
+
+
+### Phase 2C audit contract
+
+INR amounts use Decimal half-up rounding to one paisa. Buy fills spend the order's own reservation plus available cash. Competing reservations and unsettled proceeds remain unavailable. Partial disposals allocate weighted-average consideration and acquisition fees pro rata. Full liquidation consumes the exact residual. Execution prices include slippage and the separate attribution field has no cash effect.
+
+The complete equity artifact contains sequence, timestamp, cash components, position value, realized and unrealized P&L, costs, exposure and valuation status. A run reference carries physical and logical SHA-256 digests, row count and timestamp bounds. The JSON preview reports its retained count and truncation flag. See ADR-037 for reload and migration.
+
+Authoritative accounting additionally requires raw prices, contiguous dated fee evidence, applicable settlement rules, settlement-calendar coverage and verified non-synthetic corporate-action coverage for every requested instrument and date. An empty action ledger alone supplies no coverage evidence.

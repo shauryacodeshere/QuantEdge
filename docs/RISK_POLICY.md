@@ -101,3 +101,5 @@ Because QuantEdge is designed to support NSE futures and options in addition to 
 3. All `[OWNER_APPROVAL_REQUIRED]` risk limits are explicitly configured and signed off by the project owner.
 4. Broker reconciliation, emergency kill switch, and crash-recovery tests pass end-to-end.
 5. Explicit multi-factor startup guard (environment flag + explicit owner confirmation token/acknowledgment) is satisfied.
+
+> **Phase 2C Clarification:** `PositionSizingPolicy` and cash/concentration parameters introduced in `portfolio` during Phase 2C (`FIXED_NOTIONAL`, `PERCENT_OF_EQUITY`, `STOP_DISTANCE_RISK`, optional `max_single_position_pct` / `max_gross_exposure_pct` research bounds) are configurable **synthetic/research-only** sizing aids and cash-reservation checks. They do **not** constitute approved production numerical limits (`[OWNER_APPROVAL_REQUIRED]` remains locked) and do not replace the independent Phase 5 `risk` gatekeeper (`RISK_POLICY` daily loss limits, drawdown circuit breakers, stale-data blocks, or persistent kill switch).

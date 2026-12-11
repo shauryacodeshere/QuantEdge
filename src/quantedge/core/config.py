@@ -85,6 +85,14 @@ class FyersPlan(StrEnum):
     PRIME = "prime"
 
 
+class ParquetCompression(StrEnum):
+    """Supported Parquet compression codecs for historical warehouse storage."""
+
+    ZSTD = "zstd"
+    SNAPPY = "snappy"
+    UNCOMPRESSED = "uncompressed"
+
+
 class _TomlDictSettingsSource(PydanticBaseSettingsSource):
     """Settings source supplying parsed TOML defaults below env and dotenv precedence."""
 
@@ -160,6 +168,29 @@ class AppSettings(BaseSettings):
     data_dir: Path = Field(default=Path("data"))
     reports_dir: Path = Field(default=Path("reports"))
 
+    # Historical data warehouse & operational catalog defaults (no secrets stored).
+    warehouse_root: Path | None = Field(default=None)
+    warehouse_catalog_path: Path | None = Field(default=None)
+    warehouse_compression: ParquetCompression = Field(default=ParquetCompression.ZSTD)
+    warehouse_row_group_size: int = Field(default=100_000, ge=1_000, le=5_000_000)
+    warehouse_instrument_buckets: int = Field(default=16, ge=1, le=256)
+    warehouse_candle_schema_version: str = Field(default="1.0.0", min_length=1)
+    warehouse_catalog_schema_version: str = Field(default="1.2.0", min_length=1)
+    warehouse_sqlite_wal_mode: bool = Field(default=True)
+    warehouse_sqlite_busy_timeout_ms: int = Field(default=5_000, ge=100, le=60_000)
+
+    # Resumable ingestion orchestration & persistent quota defaults (no secrets stored).
+    ingestion_ops_db_path: Path | None = Field(default=None)
+    ingestion_ops_schema_version: str = Field(default="1.1.0", min_length=1)
+    ingestion_default_max_attempts: int = Field(default=3, ge=1, le=20)
+    ingestion_job_lease_seconds: int = Field(default=300, ge=10, le=86_400)
+    ingestion_allow_real_provider_archival: bool = Field(default=False)
+    ingestion_allow_real_provider_execution: bool = Field(default=False)
+
+    # Historical reference data operational database defaults (no secrets stored).
+    reference_db_path: Path | None = Field(default=None)
+    reference_db_schema_version: str = Field(default="1.0.0", min_length=1)
+
     # FYERS provider / broker configuration (secrets remain SecretStr; never logged).
     fyers_app_id: SecretStr | None = Field(default=None)
     fyers_secret_key: SecretStr | None = Field(default=None)
@@ -222,6 +253,20 @@ class AppSettings(BaseSettings):
             data.update(update)
         return type(self).model_validate(data)
 
+    @field_validator(
+        "ingestion_allow_real_provider_archival",
+        "ingestion_allow_real_provider_execution",
+    )
+    @classmethod
+    def _reject_real_ingestion_in_phase_1c2(cls, value: bool) -> bool:
+        """Fail closed while external calendar/corporate-action/licensing gates remain open."""
+        if value:
+            raise ValueError(
+                "Real provider historical ingestion and archival are disabled in Phase 1C.2 "
+                "pending explicit owner governance approval."
+            )
+        return value
+
     @field_validator("execution_mode")
     @classmethod
     def _reject_live_execution_mode(cls, value: ExecutionMode) -> ExecutionMode:
@@ -251,7 +296,15 @@ class AppSettings(BaseSettings):
             return None
         return value
 
-    @field_validator("fyers_redirect_uri", "config_file", mode="before")
+    @field_validator(
+        "fyers_redirect_uri",
+        "config_file",
+        "warehouse_root",
+        "warehouse_catalog_path",
+        "ingestion_ops_db_path",
+        "reference_db_path",
+        mode="before",
+    )
     @classmethod
     def _blank_optional_to_none(cls, value: Any) -> Any:
         """Normalize blank string env vars for optional fields to None."""
@@ -286,6 +339,34 @@ class AppSettings(BaseSettings):
             raise ValueError("fyers_redirect_uri must use https://.")
         return cleaned
 
+    @property
+    def resolved_warehouse_root(self) -> Path:
+        """Return configured warehouse root directory (default: `<data_dir>/warehouse`)."""
+        if self.warehouse_root is not None:
+            return self.warehouse_root
+        return self.data_dir / "warehouse"
+
+    @property
+    def resolved_warehouse_catalog_path(self) -> Path:
+        """Return configured SQLite catalog path (default: `<warehouse_root>/catalog.sqlite`)."""
+        if self.warehouse_catalog_path is not None:
+            return self.warehouse_catalog_path
+        return self.resolved_warehouse_root / "catalog.sqlite"
+
+    @property
+    def resolved_ingestion_ops_db_path(self) -> Path:
+        """Return SQLite operational ingestion DB path (separate from warehouse catalog)."""
+        if self.ingestion_ops_db_path is not None:
+            return self.ingestion_ops_db_path
+        return self.resolved_warehouse_root / "ingestion_ops.sqlite"
+
+    @property
+    def resolved_reference_db_path(self) -> Path:
+        """Return SQLite reference-data DB path (separate from warehouse & ingestion DBs)."""
+        if self.reference_db_path is not None:
+            return self.reference_db_path
+        return self.resolved_warehouse_root / "reference_data.sqlite"
+
     def get_secret_values(self) -> tuple[str, ...]:
         """Return non-empty secret strings strictly for log redaction filters."""
         secrets: list[str] = []
@@ -307,6 +388,11 @@ class AppSettings(BaseSettings):
             "timezone": self.timezone,
             "data_dir": str(self.data_dir),
             "reports_dir": str(self.reports_dir),
+            "warehouse_root": str(self.resolved_warehouse_root),
+            "warehouse_compression": self.warehouse_compression.value,
+            "ingestion_ops_db_path": str(self.resolved_ingestion_ops_db_path),
+            "ingestion_real_execution_allowed": self.ingestion_allow_real_provider_execution,
+            "ingestion_real_archival_allowed": self.ingestion_allow_real_provider_archival,
             "fyers_credentials_configured": (
                 self.fyers_app_id is not None and self.fyers_secret_key is not None
             ),

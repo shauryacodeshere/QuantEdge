@@ -4,8 +4,8 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-> **Current Status:** Phase 1B Complete (FYERS Provider Abstraction, Hardened Auth & Bounded Live Verification, `v0.3.0`).  
-> Default execution mode is `research`. `live` execution is disabled and blocked. Bulk historical ingestion, strategies, and backtesting are not yet implemented (Phase 1C+ pending owner approval).
+> **Development checkpoint v0.4.0** — The owner approved Phase 2C synthetic portfolio accounting. All 138 tests passed. Phase 2D performance analytics is next.
+> Research mode remains the default. Real ingestion, archival and live execution remain blocked pending the applicable approvals and external evidence.
 
 ---
 

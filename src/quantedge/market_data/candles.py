@@ -19,7 +19,7 @@ import pyarrow as pa
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quantedge.market_data.exceptions import PriceOverflowError, PricePrecisionError
-from quantedge.market_data.sessions import Timeframe
+from quantedge.market_data.sessions import ExchangeCalendar, SessionClassification, Timeframe
 
 PRICE_SCALE = 10_000
 INT64_MIN = -(2**63)
@@ -66,6 +66,10 @@ class DataQualityFlag(StrEnum):
     MISSING_EXPECTED_BARS = "MISSING_EXPECTED_BARS"
     MIXED_AVAILABILITY_SOURCE = "MIXED_AVAILABILITY_SOURCE"
     MIXED_DATA_SOURCE = "MIXED_DATA_SOURCE"
+    POST_CLOSE_SESSION = "POST_CLOSE_SESSION"
+    SPECIAL_SESSION_BAR = "SPECIAL_SESSION_BAR"
+    UNKNOWN_SESSION_BAR = "UNKNOWN_SESSION_BAR"
+    UNVERIFIED_CALENDAR_DATE = "UNVERIFIED_CALENDAR_DATE"
 
 
 CANDLE_POLARS_SCHEMA: pl.Schema = pl.Schema(
@@ -368,3 +372,36 @@ def candles_to_polars(records: Sequence[CandleRecord]) -> pl.DataFrame:
         for rec in records
     ]
     return pl.DataFrame(rows, schema=CANDLE_POLARS_SCHEMA)
+
+
+def classify_candles_sessions(
+    candles: pl.DataFrame, *, calendar: ExchangeCalendar | None
+) -> tuple[SessionClassification, ...]:
+    """Classify each row of `candles` against verified session windows without mutating input."""
+    if candles.height == 0:
+        return ()
+    if calendar is None:
+        return tuple(SessionClassification.UNKNOWN_SESSION for _ in range(candles.height))
+    results: list[SessionClassification] = []
+    for open_dt, close_dt in zip(
+        candles["bar_open_time"].to_list(), candles["bar_close_time"].to_list(), strict=True
+    ):
+        results.append(calendar.classify_interval_utc(open_dt, close_dt))
+    return tuple(results)
+
+
+def filter_regular_session_candles(
+    candles: pl.DataFrame, *, calendar: ExchangeCalendar
+) -> pl.DataFrame:
+    """Keep verified regular-session bars and exclude unverified/post-close candles cleanly."""
+    if candles.height == 0:
+        return candles
+    flags_col = candles["quality_flags"].to_list()
+    classifications = classify_candles_sessions(candles, calendar=calendar)
+    keep_mask = [
+        cls_val == SessionClassification.REGULAR_SESSION
+        and DataQualityFlag.POST_CLOSE_SESSION.value not in row_flags
+        and DataQualityFlag.UNKNOWN_SESSION_BAR.value not in row_flags
+        for cls_val, row_flags in zip(classifications, flags_col, strict=True)
+    ]
+    return candles.filter(pl.Series("_keep_regular", keep_mask, dtype=pl.Boolean))
