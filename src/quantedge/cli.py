@@ -523,6 +523,10 @@ def _build_parser() -> argparse.ArgumentParser:
             default=ProductType.DELIVERY.value,
             choices=[ProductType.DELIVERY.value, ProductType.INTRADAY.value],
         )
+    from quantedge.analytics.cli import register
+
+    for suffix in ("validate-config", "evaluate-run", "inspect-report", "diagnostics"):
+        register(subparsers.add_parser("analytics-" + suffix))
     return parser
 
 
@@ -579,7 +583,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-2c-synthetic-accounting",
+        "phase": "phase-2e-synthetic-research",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2732,6 +2736,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    if args.command.startswith("analytics-"):
+        from quantedge.analytics.cli import dispatch
+
+        return dispatch(args)
     if args.command == "version":
         return _run_version()
     if args.command == "health-check":

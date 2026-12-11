@@ -103,11 +103,11 @@ flowchart TB
 | `models` | Regime detection, probability/expectancy ML models | `core`, `market_data`, `features` | `execution`, `risk`, `portfolio` mutation |
 | `strategies` | Signal generation (single-instrument & multi-leg structures) | `core`, `market_data`, `features`, `models` (read-only) | `execution`, broker SDKs, direct order placement |
 | `research` | Experiment orchestration, walk-forward splits, purging/embargo, sweeps | `storage`, `features`, `models`, `strategies`, `backtesting`, `analytics` | `execution` (live/paper adapters) |
-| `backtesting` | Chronological event-driven simulation, cost/slippage/expiry simulation | `core`, `market_data`, `strategies`, `portfolio`, `risk`, `analytics` | Live broker adapters |
+| `backtesting` | Chronological event-driven simulation, cost/slippage/expiry simulation | `core`, `market_data`, `strategies`, `portfolio`, `risk` | Live broker adapters |
 | `portfolio` | Capital allocation, position/margin/Greeks accounting, `OrderIntent` creation | `core`, `market_data` | Direct broker execution |
 | `risk` | Independent pre-trade & portfolio risk gating, kill switch | `core`, `market_data`, `portfolio` (read-only) | `strategies`, `models` |
 | `execution` | Order state machine, paper simulator, broker adapters behind ports | `core`, `market_data`, `risk` (enforces `RiskDecision`) | `strategies`, `models` (must never bypass `risk`) |
-| `analytics` | Cost-adjusted performance metrics, drawdown, expectancy, reports | `core`, `market_data` | `execution` |
+| `analytics` | Read-only returns, risk, exposure, cost and episode evaluation | `core`, `market_data`, `portfolio`, `backtesting` artifacts, `storage` path helpers | `execution` |
 | `monitoring` | Data freshness checks, reconciliation drift detection, alerts, kill switch trigger | `core`, `risk`, `execution`, `portfolio` (read-only) | `strategies` |
 | `api` | Future FastAPI REST/WebSocket layer for dashboard | `analytics`, `monitoring`, `portfolio`, `risk` (read/control services) | Bypassing `risk` or embedding strategy logic |
 
@@ -258,3 +258,5 @@ To support NSE cash equities, market indices, futures, and options without futur
 
 
 The Phase 2C audit adds a chunked Parquet writer in `portfolio/equity_history.py`. Replay owns the writer lifetime, and the run store exports the complete artifact before closing the accountant on persisted runs. File and logical checksums and the total row count protect reloads. ADR-037 defines the fill transaction boundary, settlement evidence and the intraday close policy.
+
+Phase 2D runs after replay completion. Its CLI passes a warehouse root and run ID to the evaluator. Metric calculations consume accounting and execution records, and the report store publishes a separate versioned artifact. ADR-038 and the research methodology document the boundaries and formulas.

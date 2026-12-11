@@ -1,6 +1,6 @@
 # QuantEdge — Project Progress Log
 
-- **Development checkpoint v0.4.0** — Phase 2C synthetic accounting is complete and owner-approved, with 138 passing tests. Phase 2D performance analytics is next.
+- **Development checkpoint v0.5.0** — Owner-approved synthetic research through Phase 2E. Final integrated verification passed with 171 tests.
 - **Last Updated:** 2026-12-11
 - **Default Execution Mode:** `research` (`live` execution disabled and blocked)
 
@@ -161,7 +161,7 @@
 - **Phase 1C.5B & 1C.5C *(Open — Pending Owner Approval, External Reference Data & Written FYERS Clarifications)*:**
   - Obtain written FYERS responses (`pilot-governance-checklist` 8 items).
   - Acquire and verify authoritative external NSE holiday circulars (`2021: NSE/CMTR/46623`, `2022: NSE/CMTR/50560`, `2023: NSE/CMTR/54757`, `2024: NSE/CMTR/59722`, `2025: NSE/CMTR/65587` — noting annual circulars alone are insufficient without amendments, Muhurat sessions, and exceptional closures/special Saturday sessions), corporate actions, constituents, and delisting records.
-- **Phase 2C Complete (`v0.3.0` maintained, synthetic data only); Phase 2D & Phase 5 *(Pending)*:** Performance analytics & drawdown/return metrics (`analytics` — Sharpe, Sortino, CAGR, Calmar, turnover, cost attribution), point-in-time `features` (`Polars`/`NumPy`), and independent `risk` gatekeeper (`RISK_POLICY.md` owner-approved production limits).
+- **Phase 2D and 2E** are complete. Phase 5 production risk controls remain pending.
 
 ---
 
@@ -175,7 +175,7 @@
 
 ## Next phase
 
-Phase 2D will use the persisted equity history for performance analytics. Phase 1C.5B still requires licensing and reference-data acquisition. Phase 1C.5C still requires authorization for the real ingestion pilot.
+Phase 2D uses persisted equity history for performance analytics. Phase 1C.5B still requires licensing and reference-data acquisition. Phase 1C.5C still requires authorization for the real ingestion pilot.
 
 ## Phase 2C final synthetic audit — owner approved
 
@@ -193,3 +193,35 @@ Original benchmark result SHA-256 0ca7df88a0eee895154f3925c9234536ebb211853f7d17
 Separately sealed persisted result SHA-256 4ee7d709dac3d22a2c5520762accbd5ffb67627207e2b364195589d8181fe282
 Accounting SHA-256 e47ef6f13d84e9533eb2c5f094749eee6f8b8361dfc92773558a2c8d25ef12da
 Equity history logical SHA-256 c63d4d23d9414e1ed67dd1d3a0190747f4a63a7b1d4fe7aed7fb5687091b4b57
+
+## Phase 2D implementation — owner-approved
+
+The offline evaluator reads verified complete equity histories and persisted execution/accounting evidence. It publishes schema 1.0 performance reports with methodology 2D.1. ADR-038 covers the additive evidence saved for new runs. Existing runs with insufficient attribution evidence return explicit availability statuses.
+
+Final verification passed on Python 3.12.14 with 152 tests (138 baseline plus 14 Phase 2D cases), Ruff lint and formatting across 143 files, Mypy across 87 source files, version 0.4.0, research-mode health check and clean diff whitespace. The three-session synthetic demonstration, optional index evaluation and report reload were exercised offline.
+
+On the comparable 54-session synthetic replay, the evaluator verified 20,252 observations and aligned 54 daily returns with 55 synthetic index levels. It attributed 973 fills across 483 completed episodes and one open episode. Net P&L was −189,438.28 INR on initial capital of 5,000,000 INR. There were 104 valid and nine unavailable numeric metrics. Profiled load/verify, computation and persistence took 6.652 s, 4.159 s and 0.008 s respectively. Peak traced heap was 51.03 MiB and analytics process peak RSS was 194.75 MiB. The 17,447-byte envelope reloaded identically. Repeating evaluation produced logical SHA-256 `1527e3f766016374bfb20ae1dbd20eaa64583fee6ae66b820d6d189a582e77c7`.
+
+A separate 1,000,000-observation synthetic Parquet artifact used 10,770,450 bytes. Verified reading and drawdown evaluation took 65.961 s. This measurement covers the isolated large-history path. Benchmark generation and replay are outside the analytics timings. External reference data, licensing and the real pilot remain pending.
+
+## Phase 2E.2A targeted analytics corrections — owner-approved
+
+Report schema 1.1 uses replay-attributed closing valuations and nominal close-to-close intervals for session risk and benchmark alignment. Performance retains initial and partial-period movements. Both annualization frequencies and effective factors are persisted, together with performance, risk and aligned benchmark counts. Short extrapolations and small statistical samples have separate warnings.
+
+Eleven focused regression cases passed, including observed and estimated delays, unrelated and cross-session marks, a missing close and chain recovery, mid-session starts, independent factors and legacy serialization. The full suite passed all 163 cases. Ruff lint and format passed (143 files), Mypy passed (87 source files), and git diff --check passed. The package remains at 0.4.0. Remaining independent audit findings are outside Phase 2E.2A. The earlier Phase 2D benchmark numbers above describe the earlier methodology.
+
+## Phase 2E.2B remaining audit corrections — owner-approved
+
+Analytics schema 1.2 records implementation provenance and explicit replay integrity status. New persisted replays bind trade and session attribution to the verified logical fingerprints. Reports reconcile net realized P&L and charges for closed and still-open episodes. The mixed-session replay regression confirms that a delayed prior-day candle receives its execution opportunity before the DAY-order expiry associated with rollover.
+
+Twelve focused cases and the full 171-test suite passed. Ruff lint and format passed across 144 files, Mypy passed across 88 source files, and git diff --check passed. The package remains at 0.4.0.
+
+## Phase 2E.3 final integrated verification
+
+The fresh synthetic replay processed 1,012,500 candles across 54 sessions. It reconciled 973 fills, 20,252 equity rows, 483 closed episodes and one open episode. All 54 session closes were attributed, providing 53 standardized close-to-close observations with 53 aligned benchmark intervals. Persisted artifacts and repeated analytics agreed. The mixed-day probe verified eligible execution, single DAY expiry and rejection of cross-date accounting before ledger mutation.
+
+The full suite passed all 171 tests. Offline lock and environment checks, Ruff, Mypy and git diff --check passed. Research health check and fail-closed safety gates passed. Evidence is under ignored `reports/phase2e3/`. The owner approved the synthetic milestone for the v0.5.0 checkpoint. Licensing, external reference data and real historical ingestion remain pending.
+
+## v0.5.0 synthetic research checkpoint
+
+Offline performance analytics, causal session-close attribution, statistical reliability warnings, replay fingerprint verification, open-episode P&L and fee attribution, and mixed-session execution ordering are complete. Integrated verification reconciled 1,012,500 candles, 973 fills and 20,252 equity observations. Report reload and repeated evaluation matched. External FYERS licensing and usage clarification, authoritative reference-data acquisition (Phase 1C.5B), and the real historical pilot (Phase 1C.5C) remain pending.

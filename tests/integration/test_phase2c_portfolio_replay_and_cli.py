@@ -501,6 +501,7 @@ def _build_short_session_warehouse(
     opens: list[datetime],
     volumes: list[int],
     avail_times: list[datetime] | None = None,
+    availability_source: str = "OBSERVED",
 ) -> tuple[HistoricalWarehouse, DatasetIdentity, InstrumentRegistry, ExchangeCalendar]:
     wh_root = tmp_path / f"wh_{tag}"
     wh = HistoricalWarehouse(
@@ -559,7 +560,7 @@ def _build_short_session_warehouse(
         "bar_close_time": [o + timedelta(minutes=1) for o in opens],
         "event_time": [o + timedelta(minutes=1) for o in opens],
         "availability_time": avail_times or [o + timedelta(minutes=1) for o in opens],
-        "availability_source": ["OBSERVED"] * len(opens),
+        "availability_source": [availability_source] * len(opens),
         "ingestion_time": [datetime(2025, 1, 2, 12, 0, tzinfo=UTC)] * len(opens),
         "timestamp_provenance": ["synthetic"] * len(opens),
         "open": [10_000_000] * len(opens),
@@ -938,3 +939,674 @@ def test_audit_authoritative_governance_gates_complete(tmp_path: Path) -> None:
             corporate_action_coverage=synth_cov,
             settlement_calendar=sc_ver,
         )
+
+
+@pytest.fixture
+def performance_source(tmp_path: Path):
+    wh, ds, reg, cal, opens = _setup_synthetic_warehouse(tmp_path)
+    cfg = BacktestConfig(
+        strategy_id="test_bar_count_probe_v1",
+        dataset_id=ds.dataset_id,
+        dataset_version=ds.dataset_version,
+        adjustment_status=AdjustmentStatus.RAW,
+        instrument_ids=("NSE_EQ_TCS",),
+        timeframes=(Timeframe.M1,),
+        start_time_utc=opens[0],
+        end_time_utc=opens[-1] + timedelta(minutes=1),
+        run_mode=ResearchRunMode.SYNTHETIC_EXPLORATORY,
+        allow_synthetic_data=True,
+        execution_policy=SimulationExecutionPolicy(),
+        accounting_policy=AccountingPolicy(max_retained_equity_snapshots=2),
+        fee_schedules=(build_synthetic_nse_equity_fee_schedule(),),
+    )
+    run = run_backtest_replay(
+        warehouse=wh,
+        registry=reg,
+        calendar=cal,
+        config=cfg,
+        strategy=BarCountProbeStrategy(target_instrument_id="NSE_EQ_TCS", emit_every_n_bars=2),
+        order_proposer=SizedSyntheticIntentProposer(registry=reg),
+        persist_run=True,
+    )
+    return wh.config.warehouse_root, run
+
+
+def test_phase2d_persisted_run_report_and_cli(
+    performance_source, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from quantedge.analytics.contracts import AnalyticsConfig
+    from quantedge.analytics.engine import evaluate
+    from quantedge.analytics.report_store import ReportStore
+
+    root, run = performance_source
+    run_id = run.identity.run_id
+    files = list((root / "gold" / "backtest_runs").iterdir())
+    before = {p: p.read_bytes() for p in files}
+    report = evaluate(root, run_id, AnalyticsConfig())
+    assert report.diagnostics.rows == 14 and report.sessions == ()
+    assert report.diagnostics.incomplete_sessions == (date(2025, 1, 2),)
+    assert (
+        report.returns.final_equity.value
+        == run.accounting_report.final_equity_snapshot.total_equity
+    )
+    assert (
+        report.costs.transaction_costs.value == run.accounting_report.cumulative_transaction_costs
+    )
+    assert report.trades.fills.value == len(run.execution_report.fills)
+    assert report.trades.completed.value == sum(
+        e.quantity_after == 0 for e in run.position_fill_entries
+    )
+    assert report == evaluate(root, run_id, AnalyticsConfig())
+    assert (
+        report.identity
+        != evaluate(root, run_id, AnalyticsConfig(annual_risk_free=Decimal(".05"))).identity
+    )
+    assert cli_main(["analytics-validate-config"]) == 0
+    capsys.readouterr()
+    assert (
+        cli_main(["analytics-evaluate-run", "--warehouse-root", str(root), "--run-id", run_id]) == 0
+    )
+    report_id = json.loads(capsys.readouterr().out)["report_id"]
+    store = ReportStore(root)
+    assert store.load(report_id) == report
+    for cmd in ("analytics-inspect-report", "analytics-diagnostics"):
+        assert cli_main([cmd, "--warehouse-root", str(root), "--report-id", report_id]) == 0
+    assert {p: p.read_bytes() for p in files} == before
+    envelope = json.loads(store.path(report_id).read_bytes())
+    envelope["report"]["schema_version"] = "unknown"
+    store.path(report_id).write_text(json.dumps(envelope))
+    with pytest.raises(ValueError, match="checksum"):
+        store.load(report_id)
+    from quantedge.analytics.contracts import digest
+
+    envelope["sha256"] = digest(envelope["report"])
+    store.path(report_id).write_text(json.dumps(envelope))
+    with pytest.raises(ValueError, match="schema_version"):
+        store.load(report_id)
+    equity = next(p for p in files if p.suffix == ".parquet")
+    equity.write_bytes(before[equity][:-10])
+    with pytest.raises(BacktestDataError):
+        evaluate(root, run_id, AnalyticsConfig())
+    equity.unlink()
+    with pytest.raises(BacktestDataError):
+        evaluate(root, run_id, AnalyticsConfig())
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "wins", "losses", "pf"),
+    [
+        ([20, 20], 2, 0, None),
+        ([-10, -10], 0, 2, 0),
+        ([20, -10, 0], 1, 1, 2),
+    ],
+)
+def test_phase2d_episode_denominators_and_fee_attribution(
+    performance_source, outcomes, wins, losses, pf
+):
+    from quantedge.analytics.trades import trade_summary
+    from quantedge.portfolio import OrderSide
+
+    _, run = performance_source
+    acct = run.accounting_report
+    f0 = run.execution_report.fills[0]
+    e0 = run.position_fill_entries[0]
+    fills = []
+    entries = []
+    episode_fills = [
+        [(1, 1, 0), (1, 2, 0), (-1, 1, 5), (-1, 0, outcome - 5)] for outcome in outcomes
+    ]
+    episode_fills.append([(1, 1, 0), (1, 2, 0), (-1, 1, 7)])
+    for episode in episode_fills:
+        for delta, after, realized in episode:
+            fid = f"fixture_fill_{len(fills):03d}"
+            when = e0.timestamp_utc + timedelta(minutes=len(fills))
+            fills.append(
+                f0.model_copy(
+                    update={
+                        "fill_id": fid,
+                        "quantity": 1,
+                        "recognized_at_utc": when,
+                        "side": OrderSide.BUY if delta > 0 else OrderSide.SELL,
+                        "gross_notional": f0.execution_price,
+                    }
+                )
+            )
+            entries.append(
+                e0.model_copy(
+                    update={
+                        "fill_id": fid,
+                        "quantity_delta": delta,
+                        "quantity_after": after,
+                        "timestamp_utc": when,
+                        "fees": Decimal(1),
+                        "realized_net_pnl_delta": Decimal(realized),
+                    }
+                )
+            )
+    summary = acct.model_copy(
+        update={
+            **{k: Decimal(0) for k in type(acct).model_fields if k.startswith("cumulative_")},
+            "cumulative_transaction_costs": Decimal(len(entries)),
+            "cumulative_brokerage": Decimal(len(entries)),
+            "cost_breakdowns_count": len(entries),
+            "final_positions": (acct.final_positions[0].model_copy(update={"quantity": 1}),),
+            "final_equity_snapshot": acct.final_equity_snapshot.model_copy(
+                update={"net_realized_pnl": Decimal(sum(outcomes) + 7)}
+            ),
+        }
+    )
+    ex = run.execution_report.model_copy(
+        update={
+            "fills": tuple(fills),
+            "diagnostics": run.execution_report.diagnostics.model_copy(
+                update={"total_fills": len(fills)}
+            ),
+        }
+    )
+    trades, costs, buy, sell = trade_summary(
+        run.model_copy(update={"position_fill_entries": tuple(entries), "execution_report": ex}),
+        summary,
+    )
+    assert trades.completed.value == len(outcomes)
+    assert trades.wins.value == wins and trades.losses.value == losses
+    assert trades.break_even.value == len(outcomes) - wins - losses
+    assert trades.win_rate.value == Decimal(wins) / len(outcomes)
+    assert trades.profit_factor.value == pf
+    assert trades.expectancy.value == Decimal(sum(outcomes)) / len(outcomes)
+    assert costs.average_per_completed_trade.value == 4 and costs.average_per_fill.value == 1
+    assert buy.value == (2 * len(outcomes) + 2) * f0.execution_price
+    assert sell.value == (2 * len(outcomes) + 1) * f0.execution_price
+    assert trades.open_episodes.value == 1
+    assert trades.open_realized_net_pnl.value == 7
+    assert trades.closed_realized_net_pnl.value == sum(outcomes)
+    assert trades.open_transaction_charges.value == 3
+    assert trades.closed_transaction_charges.value == 4 * len(outcomes)
+    if wins == 0:
+        assert trades.payoff_ratio.status == "not_applicable"
+        assert trades.payoff_ratio.value is None
+
+
+def test_phase2d_cash_flows_stale_and_legacy_history(performance_source):
+    from quantedge.analytics.contracts import AnalyticsConfig
+    from quantedge.analytics.engine import _evaluate_verified_history
+
+    root, run = performance_source
+    # This fixture intentionally edits history or metadata to exercise analytics branches.
+    run = run.model_copy(
+        update=dict.fromkeys(
+            ("integrity_version", "accounting_evidence", "signals_sha256", "evidence_sha256")
+        )
+    )
+
+    rows = list(BacktestRunStore(root).load_equity_history(run.identity.run_id))
+    cfg = AnalyticsConfig()
+    with pytest.raises(ValueError, match="endpoints"):
+        _evaluate_verified_history(run, rows[:-1], cfg)
+    with pytest.raises(ValueError, match="capital flows"):
+        _evaluate_verified_history(
+            run,
+            [
+                rows[0],
+                rows[1].model_copy(
+                    update={
+                        "cash_balance": rows[1].cash_balance + 100,
+                        "total_equity": rows[1].total_equity + 100,
+                    }
+                ),
+            ],
+            cfg,
+        )
+    stale = rows.copy()
+    stale[1] = rows[1].model_copy(update={"stale_instrument_ids": ("NSE_EQ_TCS",)})
+    with pytest.raises(ValueError, match="Stale"):
+        _evaluate_verified_history(run, stale, cfg)
+    assert (
+        _evaluate_verified_history(
+            run, stale, AnalyticsConfig(valuation_policy="allow_stale")
+        ).diagnostics.stale_rows
+        == 1
+    )
+    legacy = _evaluate_verified_history(
+        run.model_copy(update={"position_fill_entries": None, "session_bounds": None}), rows, cfg
+    )
+    assert (
+        legacy.trades.completed.status == "unsupported"
+        and legacy.session_drawdown.maximum_fraction.status == "missing"
+    )
+    with pytest.raises(ValueError, match="identity"):
+        _evaluate_verified_history(
+            run.model_copy(
+                update={"config": run.config.model_copy(update={"dataset_id": "another"})}
+            ),
+            rows,
+            cfg,
+        )
+
+
+def test_phase2d_irregular_exposure_and_observation_returns(performance_source):
+    from quantedge.analytics import AnalyticsConfig, observation_returns
+    from quantedge.analytics.engine import _evaluate_verified_history
+
+    root, run = performance_source
+    # This fixture intentionally edits history or metadata to exercise analytics branches.
+    run = run.model_copy(
+        update=dict.fromkeys(
+            ("integrity_version", "accounting_evidence", "signals_sha256", "evidence_sha256")
+        )
+    )
+
+    first = next(BacktestRunStore(root).load_equity_history(run.identity.run_id))
+    t = first.snapshot_time_utc
+    rows = []
+    # 1 minute in cash, 3 fully invested, 2 back in cash. The final sample has no dwell time.
+    for minute, cash, invested, reserved, unsettled in [
+        (0, 100, 0, 20, 10),
+        (1, 0, 100, 0, 0),
+        (4, 100, 0, 0, 0),
+        (6, 100, 0, 0, 0),
+    ]:
+        rows.append(
+            first.model_copy(
+                update={
+                    "snapshot_time_utc": t + timedelta(minutes=minute),
+                    "cash_balance": Decimal(cash),
+                    "available_cash": Decimal(cash - reserved - unsettled),
+                    "reserved_cash": Decimal(reserved),
+                    "unsettled_cash": Decimal(unsettled),
+                    "gross_exposure": Decimal(invested),
+                    "positions_market_value": Decimal(invested),
+                    "total_equity": Decimal(100),
+                    "open_positions_count": int(invested > 0),
+                }
+            )
+        )
+    assert [p.value for p in observation_returns(rows)] == [0, 0, 0]
+    acct = run.accounting_report
+    ref = acct.equity_history_ref.model_copy(
+        update={
+            "row_count": 4,
+            "first_snapshot_utc": t,
+            "last_snapshot_utc": rows[-1].snapshot_time_utc,
+        }
+    )
+    acct = acct.model_copy(
+        update={
+            **{k: Decimal(0) for k in type(acct).model_fields if k.startswith("cumulative_")},
+            "initial_capital": Decimal(100),
+            "final_equity_snapshot": rows[-1],
+            "final_cash_balance": Decimal(100),
+            "final_available_cash": Decimal(100),
+            "final_reserved_cash": Decimal(0),
+            "final_unsettled_cash": Decimal(0),
+            "equity_history_ref": ref,
+            "equity_history_total_count": 4,
+            "cost_breakdowns_count": 0,
+            "final_positions": (),
+        }
+    )
+    r = _evaluate_verified_history(
+        run.model_copy(update={"execution_report": None, "accounting_report": acct}),
+        rows,
+        AnalyticsConfig(frequency="observation", annualization_factor=Decimal(252)),
+    )
+    assert r.returns.net_pnl.value == 0 and r.risk.volatility.value == 0
+    assert r.exposure.average_invested.value == 50 and r.exposure.maximum_invested.value == 100
+    assert (
+        r.exposure.capital_utilization.value
+        == r.exposure.invested_time_fraction.value
+        == Decimal(".5")
+    )
+    assert r.exposure.average_available_cash.value == 45
+    assert r.exposure.average_reserved_cash.value == Decimal(20) / 6
+    assert r.exposure.average_unsettled_cash.value == Decimal(10) / 6
+    assert r.exposure.average_positions.value == Decimal(".5")
+    broken = rows[0].model_copy(update={"total_equity": None})
+    with pytest.raises(ValueError, match="reliable"):
+        list(observation_returns([broken]))
+    missing = rows.copy()
+    missing[1] = missing[1].model_copy(update={"gross_exposure": None})
+    r2 = _evaluate_verified_history(
+        run.model_copy(update={"execution_report": None, "accounting_report": acct}),
+        missing,
+        AnalyticsConfig(),
+    )
+    assert r2.exposure.average_gross.status == "missing"
+
+
+@pytest.mark.parametrize(
+    ("source", "observed_ms", "estimated_seconds"),
+    [
+        ("OBSERVED", 0, 0),
+        ("OBSERVED", 250, 0),
+        ("OBSERVED", 1000, 0),
+        ("ESTIMATED_RULE", 0, 1),
+    ],
+)
+def test_phase2e2a_replay_close_attribution(tmp_path, source, observed_ms, estimated_seconds):
+    from quantedge.analytics import AnalyticsConfig, evaluate
+
+    close = datetime(2025, 1, 2, 4, 20, tzinfo=UTC)
+    opening = close - timedelta(minutes=35)
+    wh, ds, reg, cal = _build_short_session_warehouse(
+        tmp_path,
+        tag="closing",
+        opens=[close - timedelta(minutes=1)],
+        volumes=[100],
+        avail_times=[close + timedelta(milliseconds=observed_ms)],
+        availability_source=source,
+    )
+    cfg = BacktestConfig(
+        strategy_id="test_bar_count_probe_v1",
+        dataset_id=ds.dataset_id,
+        dataset_version=ds.dataset_version,
+        adjustment_status=AdjustmentStatus.RAW,
+        instrument_ids=("NSE_EQ_TCS",),
+        timeframes=(Timeframe.M1,),
+        start_time_utc=opening,
+        end_time_utc=close + timedelta(seconds=2),
+        run_mode=ResearchRunMode.SYNTHETIC_EXPLORATORY,
+        allow_synthetic_data=True,
+        simulation_policy=BacktestSimulationPolicy(
+            estimated_availability_delay_seconds=estimated_seconds
+        ),
+        execution_policy=SimulationExecutionPolicy(),
+        accounting_policy=AccountingPolicy(),
+        fee_schedules=(build_synthetic_nse_equity_fee_schedule(),),
+    )
+    run = run_backtest_replay(
+        warehouse=wh,
+        registry=reg,
+        calendar=cal,
+        config=cfg,
+        strategy=BarCountProbeStrategy(target_instrument_id="NSE_EQ_TCS"),
+        persist_run=True,
+    )
+    (item,) = run.closing_valuations
+    assert item.session_close_utc == close
+    assert item.valuation_time_utc == close + timedelta(
+        milliseconds=observed_ms, seconds=estimated_seconds
+    )
+    report = evaluate(wh.config.warehouse_root, run.identity.run_id, AnalyticsConfig())
+    assert report.sessions[0].kind == "open_to_close" and report.sessions[0].end == close
+    assert report.diagnostics.incomplete_sessions == ()
+    assert report.diagnostics.periodic_return_count == 0
+
+
+def test_phase2e2a_session_samples_and_gap_recovery(performance_source):
+    from quantedge.analytics import AnalyticsConfig, BenchmarkInput
+    from quantedge.analytics.contracts import BenchmarkPoint, PerformanceReport, digest
+    from quantedge.analytics.engine import _evaluate_verified_history
+    from quantedge.backtesting.contracts import SessionClosingValuation
+
+    root, run = performance_source
+    # This fixture intentionally edits history or metadata to exercise analytics branches.
+    run = run.model_copy(
+        update=dict.fromkeys(
+            ("integrity_version", "accounting_evidence", "signals_sha256", "evidence_sha256")
+        )
+    )
+
+    first = next(BacktestRunStore(root).load_equity_history(run.identity.run_id))
+    t = first.snapshot_time_utc
+    days = [0, 1, 2, 3, 4, 35]
+    bounds = [(t + timedelta(days=d), t + timedelta(days=d, hours=5)) for d in days]
+    nominal = [end for _, end in bounds]
+    available = [end + timedelta(milliseconds=250) for end in nominal]
+    # The unrelated 130 mark on day 2 is not a closing valuation.
+    rows = []
+    for when, amount in zip([t, *available], [100, 110, 121, 130, 140, 154, 154], strict=True):
+        v = Decimal(amount)
+        rows.append(
+            first.model_copy(
+                update={
+                    "snapshot_time_utc": when,
+                    "cash_balance": v,
+                    "available_cash": v,
+                    "total_equity": v,
+                    "gross_realized_pnl": v - 100,
+                    "net_realized_pnl": v - 100,
+                }
+            )
+        )
+    acct = run.accounting_report
+    ref = acct.equity_history_ref.model_copy(
+        update={"row_count": len(rows), "first_snapshot_utc": t, "last_snapshot_utc": available[-1]}
+    )
+    acct = acct.model_copy(
+        update={
+            **{k: Decimal(0) for k in type(acct).model_fields if k.startswith("cumulative_")},
+            "initial_capital": Decimal(100),
+            "final_equity_snapshot": rows[-1],
+            "final_cash_balance": Decimal(154),
+            "equity_history_total_count": len(rows),
+            "equity_history_ref": ref,
+            "final_positions": (),
+            "cost_breakdowns_count": 0,
+        }
+    )
+    evidence = tuple(
+        SessionClosingValuation(session_close_utc=n, valuation_time_utc=a)
+        for i, (n, a) in enumerate(zip(nominal, available, strict=True))
+        if i != 2
+    )
+    run = run.model_copy(
+        update={
+            "accounting_report": acct,
+            "execution_report": None,
+            "session_bounds": tuple(bounds),
+            "closing_valuations": evidence,
+        }
+    )
+    points = tuple(
+        BenchmarkPoint(timestamp=n, available_at=a, session=n.date(), level=Decimal(100 + i))
+        for i, (n, a) in enumerate(zip(nominal, available, strict=True))
+    )
+    index = BenchmarkInput(
+        identifier="fixture",
+        dataset_version="1",
+        source="synthetic",
+        convention="price_return",
+        points=points,
+        points_sha256=digest([p.model_dump(mode="json") for p in points]),
+    )
+    cfg = AnalyticsConfig(annualization_factor=200, benchmark_session_annualization_factor=300)
+    report = _evaluate_verified_history(run, rows, cfg, index)
+    assert [p.value for p in report.sessions] == [Decimal(".1"), Decimal(".1"), Decimal(".1"), 0]
+    assert report.sessions[2].start == nominal[3]
+    assert report.returns.total_return.value == Decimal(".54")
+    assert report.monthly[0].value == Decimal(".54") and report.monthly[0].kind == "partial_period"
+    assert report.yearly[0].value == Decimal(".54")
+    diag = report.diagnostics
+    assert (diag.performance_return_count, diag.periodic_return_count, diag.aligned_intervals) == (
+        4,
+        3,
+        3,
+    )
+    assert (diag.risk_annualization_factor, diag.benchmark_annualization_factor) == (200, 300)
+    assert diag.missing_benchmark_endpoints == ()
+    assert {
+        "limited_risk_sample",
+        "limited_benchmark_sample",
+        "cagr_extrapolated_under_one_year",
+    } <= set(diag.warnings)
+    assert report.risk.sharpe.value is not None and report.returns.cagr.value is not None
+    assert (
+        report.model_dump_json()
+        == _evaluate_verified_history(run, rows, cfg, index).model_dump_json()
+    )
+    assert PerformanceReport.model_validate_json(report.model_dump_json()) == report
+    limits = cfg.model_copy(update={"min_reliable_observations": 3})
+    assert (
+        "limited_risk_sample"
+        not in _evaluate_verified_history(run, rows, limits, index).diagnostics.warnings
+    )
+    mid_session = ((t - timedelta(minutes=1), nominal[0]), *bounds[1:])
+    mid = _evaluate_verified_history(
+        run.model_copy(update={"session_bounds": mid_session}), rows, cfg, index
+    )
+    assert mid.sessions[0].kind == "initial_partial"
+    assert mid.diagnostics.periodic_return_count == 3
+    assert mid.monthly[0].value == Decimal(".54")
+    legacy = _evaluate_verified_history(
+        run.model_copy(update={"closing_valuations": None}), rows, cfg
+    )
+    assert (
+        not legacy.sessions
+        and "legacy_closing_attribution_unavailable" in legacy.diagnostics.warnings
+    )
+    contaminated = evidence[0].model_copy(update={"valuation_time_utc": available[1]})
+    with pytest.raises(ValueError, match="attribution"):
+        _evaluate_verified_history(
+            run.model_copy(update={"closing_valuations": (contaminated,)}), rows, cfg
+        )
+
+
+@pytest.mark.parametrize("schema_version", ["1.0", "1.1"])
+def test_phase2e2a_legacy_report_round_trip(performance_source, schema_version):
+    from quantedge.analytics import AnalyticsConfig, ReportStore, evaluate
+    from quantedge.analytics.contracts import digest
+
+    root, run = performance_source
+    store = ReportStore(root)
+    data = evaluate(root, run.identity.run_id, AnalyticsConfig()).model_dump(mode="json")
+    data["schema_version"] = schema_version
+    for key in ("implementation", "replay_integrity"):
+        del data["source"][key]
+    for key in (
+        "open_realized_net_pnl",
+        "closed_realized_net_pnl",
+        "open_transaction_charges",
+        "closed_transaction_charges",
+    ):
+        del data["trades"][key]
+
+    for key in ("benchmark_session_annualization_factor", "min_reliable_observations"):
+        del data["config"][key]
+    for key in (
+        "performance_return_count",
+        "risk_frequency",
+        "risk_annualization_factor",
+        "benchmark_frequency",
+        "benchmark_annualization_factor",
+    ):
+        del data["diagnostics"][key]
+    for rows in (data["sessions"], data["monthly"], data["yearly"]):
+        for point in rows:
+            del point["kind"]
+    payload = {k: v for k, v in data.items() if k != "identity"}
+    payload["source"] = {k: v for k, v in data["source"].items() if k != "run_id"}
+    logical = digest(payload)
+    data["identity"] = {"config_sha256": digest(data["config"]), "logical_sha256": logical}
+    report_id = digest([run.identity.run_id, logical])
+    path = store.path(report_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"report": data, "sha256": digest(data)}))
+    report = store.load(report_id)
+    assert report.schema_version == schema_version and store.save(report) == report_id
+    assert report.source.implementation is None and report.source.replay_integrity is None
+    assert json.loads(path.read_text())["report"] == data
+
+
+@pytest.mark.parametrize(
+    ("minutes_before_close", "delay"), [(2, timedelta(minutes=1)), (1, timedelta(days=1))]
+)
+def test_phase2e2a_unrelated_snapshots_cannot_close_session(tmp_path, minutes_before_close, delay):
+    from quantedge.analytics import AnalyticsConfig, evaluate
+
+    close = datetime(2025, 1, 2, 4, 20, tzinfo=UTC)
+    bar_open = close - timedelta(minutes=minutes_before_close)
+    availability = bar_open + timedelta(minutes=1) + delay
+    wh, ds, reg, cal = _build_short_session_warehouse(
+        tmp_path, tag="unrelated", opens=[bar_open], volumes=[100], avail_times=[availability]
+    )
+    cfg = BacktestConfig(
+        strategy_id="test_bar_count_probe_v1",
+        dataset_id=ds.dataset_id,
+        dataset_version=ds.dataset_version,
+        adjustment_status=AdjustmentStatus.RAW,
+        instrument_ids=("NSE_EQ_TCS",),
+        timeframes=(Timeframe.M1,),
+        start_time_utc=close - timedelta(minutes=35),
+        end_time_utc=availability,
+        run_mode=ResearchRunMode.SYNTHETIC_EXPLORATORY,
+        allow_synthetic_data=True,
+        execution_policy=SimulationExecutionPolicy(),
+        accounting_policy=AccountingPolicy(),
+        fee_schedules=(build_synthetic_nse_equity_fee_schedule(),),
+    )
+    run = run_backtest_replay(
+        warehouse=wh,
+        registry=reg,
+        calendar=cal,
+        config=cfg,
+        strategy=BarCountProbeStrategy(target_instrument_id="NSE_EQ_TCS"),
+        persist_run=True,
+    )
+    assert run.closing_valuations == ()
+    report = evaluate(wh.config.warehouse_root, run.identity.run_id, AnalyticsConfig())
+    assert not report.sessions and report.session_drawdown.maximum_fraction.status == "missing"
+
+
+def test_phase2e2b_source_provenance_and_legacy_run(performance_source, monkeypatch):
+    from quantedge.analytics import AnalyticsConfig, engine, evaluate
+
+    root, run = performance_source
+    cfg = AnalyticsConfig()
+    report = evaluate(root, run.identity.run_id, cfg)
+    assert report.source.replay_integrity == "verified"
+    implementation = report.source.implementation
+    assert implementation.source.git_commit_sha
+    assert isinstance(implementation.source.working_tree_dirty, bool)
+    assert len(implementation.source.source_code_sha256) == 64
+    assert implementation.source.lockfile_sha256
+    assert implementation.dependencies["pyarrow"] and implementation.methodology == cfg.methodology
+    assert evaluate(root, run.identity.run_id, cfg) == report
+    changed = implementation.model_copy(update={"python_version": "fixture-version"})
+    monkeypatch.setattr(engine, "implementation_identity", lambda _: changed)
+    assert evaluate(root, run.identity.run_id, cfg).identity != report.identity
+
+    store = BacktestRunStore(root)
+    legacy = run.model_copy(
+        update=dict.fromkeys(
+            ("integrity_version", "accounting_evidence", "signals_sha256", "evidence_sha256")
+        )
+    )
+    store.save_run(legacy)
+    report = evaluate(root, run.identity.run_id, cfg)
+    assert report.source.replay_integrity == "legacy_unverified"
+
+
+@pytest.mark.parametrize(
+    ("field", "error"),
+    [
+        ("accounting_report", "Accounting report"),
+        ("position_fill_entries", "replay evidence"),
+        ("session_bounds", "replay evidence"),
+        ("closing_valuations", "replay evidence"),
+        ("diagnostics", "Replay result"),
+    ],
+)
+def test_phase2e2b_detects_modified_artifacts(performance_source, field, error):
+    from hashlib import sha256
+
+    from quantedge.analytics import AnalyticsConfig, evaluate
+
+    root, run = performance_source
+    store = BacktestRunStore(root)
+    path = store._run_path(run.identity.run_id)
+    data = json.loads(path.read_bytes())
+    if field == "accounting_report":
+        data[field]["cash_ledger_entries_count"] += 1
+    elif field == "diagnostics":
+        data[field]["observations_dispatched"] += 1
+    elif field == "closing_valuations":
+        valuation = data["session_bounds"][0][1]
+        data[field] = [{"session_close_utc": valuation, "valuation_time_utc": valuation}]
+    else:
+        assert data[field]
+        data[field].pop()
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    store._sha_path(run.identity.run_id).write_text(sha256(raw).hexdigest())
+    with pytest.raises(BacktestDataError, match=error):
+        evaluate(root, run.identity.run_id, AnalyticsConfig())

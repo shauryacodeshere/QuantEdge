@@ -77,6 +77,7 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "strategies": {"api", "backtesting", "execution", "portfolio", "quality", "research", "risk"},
     "models": {"api", "backtesting", "execution", "portfolio", "quality", "research", "risk"},
     "portfolio": {
+        "analytics",
         "api",
         "backtesting",
         "execution",
@@ -98,7 +99,8 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "strategies",
     },
     "research": {"api", "execution"},
-    "backtesting": {"api", "execution"},
+    "analytics": {"execution", "ingestion", "strategies"},
+    "backtesting": {"api", "execution", "analytics"},
     "ingestion": {
         "analytics",
         "api",
@@ -125,7 +127,7 @@ FORBIDDEN_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "risk",
         "strategies",
     },
-    "execution": {"models", "quality", "research", "strategies"},
+    "execution": {"analytics", "models", "quality", "research", "strategies"},
 }
 
 # Only ingestion.orchestrator coordinates storage; provider adapters & state stores must not.

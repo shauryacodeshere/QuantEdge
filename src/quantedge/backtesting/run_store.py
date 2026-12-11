@@ -11,6 +11,7 @@ from pathlib import Path
 
 from quantedge.backtesting.contracts import BacktestReplayResult
 from quantedge.backtesting.exceptions import BacktestDataError
+from quantedge.backtesting.fingerprints import evidence_digest, verify_run_fingerprints
 from quantedge.portfolio import (
     PortfolioAccountant,
     PortfolioEquitySnapshot,
@@ -51,6 +52,8 @@ class BacktestRunStore:
         accountant: PortfolioAccountant | None = None,
     ) -> BacktestReplayResult:
         """Atomically persist `result`, complete Parquet equity history, and SHA-256 digests."""
+        if result.evidence_sha256 is not None:
+            verify_run_fingerprints(result)
         stored = result
         if stored.accounting_report is not None and accountant is not None:
             eq_target = self._equity_path(stored.identity.run_id)
@@ -68,6 +71,9 @@ class BacktestRunStore:
             )
             stored = stored.model_copy(update={"accounting_report": updated_acct})
 
+        if stored.integrity_version is not None:
+            stored = stored.model_copy(update={"evidence_sha256": evidence_digest(stored)})
+            verify_run_fingerprints(stored)
         target = self._run_path(stored.identity.run_id)
         sha_target = self._sha_path(stored.identity.run_id)
         payload = json.dumps(stored.model_dump(mode="json"), indent=2, sort_keys=True).encode(
@@ -98,7 +104,16 @@ class BacktestRunStore:
         self, run_id: str, *, batch_size: int = 4_096
     ) -> Iterator[PortfolioEquitySnapshot]:
         """Stream complete chronological equity history for `run_id`, verifying SHA-256."""
-        result = self.load_run(run_id)
+        yield from self.iter_verified_equity_history(self.load_run(run_id), batch_size=batch_size)
+
+    def iter_verified_equity_history(
+        self,
+        result: BacktestReplayResult,
+        *,
+        batch_size: int = 4_096,
+    ) -> Iterator[PortfolioEquitySnapshot]:
+        """Verify the stream against the exact metadata object selected by the reader."""
+        run_id = result.identity.run_id
         if result.accounting_report is None:
             raise BacktestDataError(f"Backtest run {run_id!r} has no Phase 2C accounting_report.")
         ref = result.accounting_report.equity_history_ref

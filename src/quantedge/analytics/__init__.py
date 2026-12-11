@@ -1,10 +1,15 @@
-"""Performance analytics, risk-adjusted metrics, and experiment evaluation.
+"""Read-only evaluation of persisted research runs."""
 
-Responsibilities (Phase 2+):
-- Compute cost-adjusted returns, Sharpe/Sortino/Calmar ratios, drawdown curves,
-  turnover, expectancy, and derivatives exposure attribution.
+from quantedge.analytics.contracts import AnalyticsConfig, BenchmarkInput, PerformanceReport
+from quantedge.analytics.engine import evaluate
+from quantedge.analytics.metrics import observation_returns
+from quantedge.analytics.report_store import ReportStore
 
-Dependency boundaries:
-- Depends on `core` and `market_data` / portfolio snapshot contracts.
-- Read-only consumer of simulation and execution outputs.
-"""
+__all__ = [
+    "AnalyticsConfig",
+    "BenchmarkInput",
+    "PerformanceReport",
+    "ReportStore",
+    "evaluate",
+    "observation_returns",
+]

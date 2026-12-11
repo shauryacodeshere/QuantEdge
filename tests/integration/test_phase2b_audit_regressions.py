@@ -833,3 +833,75 @@ def test_strategy_callback_never_sees_unrecognized_delayed_fill_in_replay(tmp_pa
     assert observed_fills_at_tick == [(t916, 0), (t917, 0), (t917_del, 1)]
     assert observed_positions_at_tick == [(t916, 0), (t917, 0), (t917_del, 25)]
     _ = res
+
+
+def test_phase2e2b_delayed_prior_day_bar_precedes_day_order_expiration(tmp_path):
+    from quantedge.backtesting.replay import ReplayCounters, iter_chronological_batches
+
+    next_open = _ist_utc(9, 15, day=3)
+    shared_availability = next_open + timedelta(minutes=1)
+    previous_open = _ist_utc(15, 29)
+    opens = [_ist_utc(15, 28), previous_open, next_open]
+    closes = [opening + timedelta(minutes=1) for opening in opens]
+    instruments = ["NSE_EQ_TCS", "NSE_EQ_TCS", "NSE_EQ_AAA"]
+    frame = pl.DataFrame(
+        {
+            "instrument_id": instruments,
+            "timeframe": ["1m"] * 3,
+            "bar_open_time": opens,
+            "bar_close_time": closes,
+            "event_time": closes,
+            "availability_time": [closes[0], shared_availability, shared_availability],
+            "availability_source": ["OBSERVED"] * 3,
+            "ingestion_time": [shared_availability] * 3,
+            "timestamp_provenance": ["synthetic"] * 3,
+            "open": [1000000] * 3,
+            "high": [1000000] * 3,
+            "low": [1000000] * 3,
+            "close": [1000000] * 3,
+            "volume": [1000] * 3,
+            "source": ["synthetic"] * 3,
+            "adjustment_status": ["RAW"] * 3,
+            "schema_version": [CANDLE_SCHEMA_VERSION] * 3,
+            "is_complete": [True] * 3,
+            "quality_flags": [[], [], []],
+        },
+        schema=CANDLE_POLARS_SCHEMA,
+    )
+    artifact = tmp_path / "delayed.parquet"
+    frame.write_parquet(artifact)
+    calendar = _calendar()
+    tcs = _registry().find("NSE_EQ_TCS")
+    assert tcs is not None
+    aaa_spec = tcs.specifications[0].model_copy(update={"provider_symbols": {}})
+    aaa = tcs.model_copy(
+        update={"instrument_id": "NSE_EQ_AAA", "symbol": "AAA", "specifications": (aaa_spec,)}
+    )
+    registry = InstrumentRegistry.from_instruments([tcs, aaa])
+    config = BacktestConfig(
+        strategy_id="fixture",
+        dataset_id="fixture",
+        dataset_version="v1",
+        adjustment_status=AdjustmentStatus.RAW,
+        instrument_ids=tuple(sorted(set(instruments))),
+        timeframes=(Timeframe.M1,),
+        start_time_utc=opens[0],
+        end_time_utc=shared_availability,
+        run_mode=ResearchRunMode.SYNTHETIC_EXPLORATORY,
+        allow_synthetic_data=True,
+    )
+    initial, mixed = iter_chronological_batches(
+        file_paths=[str(artifact)], config=config, calendar=calendar, counters=ReplayCounters()
+    )
+    assert mixed.decision_time_utc == shared_availability
+    assert {bar.bar_open_time_utc for bar in mixed.observations} == {previous_open, next_open}
+    sim = OhlcExecutionSimulator(policy=SimulationExecutionPolicy())
+    sim.process_observation_batch(initial, calendar=calendar, registry=registry)
+    (order,) = sim.submit_intent(
+        _sell_intent(intent_id="mixed_day_order", qty=1, side=OrderSide.BUY, t_utc=previous_open),
+        registry=registry,
+    )
+    (fill,) = sim.process_observation_batch(mixed, calendar=calendar, registry=registry)
+    assert fill.order_id == order.order_id
+    assert fill.recognized_at_utc == shared_availability
+    assert sim.build_report().final_orders[0].status == OrderStatus.FILLED

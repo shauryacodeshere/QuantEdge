@@ -4,8 +4,8 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-> **Development checkpoint v0.4.0** — The owner approved Phase 2C synthetic portfolio accounting. All 138 tests passed. Phase 2D performance analytics is next.
-> Research mode remains the default. Real ingestion, archival and live execution remain blocked pending the applicable approvals and external evidence.
+> **Development checkpoint v0.5.0** — Owner-approved synthetic research through Phase 2E. QuantEdge includes offline performance analytics and verified replay evidence. The final integrated run covered 1,012,500 synthetic candles and the suite passed 171 tests.
+> Research mode remains the default. Written FYERS licensing clarification, external reference data and the real historical ingestion pilot remain pending.
 
 ---
 
@@ -86,3 +86,17 @@ Its primary objective is **robust, risk-adjusted profitability after transaction
 | [docs/TESTING_POLICY.md](docs/TESTING_POLICY.md) | Unit, integration, contract, regression, replay, and recovery testing requirements |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased delivery roadmap from Phase 0 through conditional live deployment |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Current status, completed work, open blockers, and next recommended action |
+
+## Evaluate a synthetic backtest
+
+Create a three-session synthetic demonstration in a new directory. The command prints its warehouse, run ID and report ID. The fixture includes an offline synthetic price-return benchmark.
+
+```bash
+uv run python -m scripts.demo_phase2d reports/phase2d-demo
+uv run quantedge analytics-validate-config --risk-free-rate 0 --annualization-factor 252
+uv run quantedge analytics-evaluate-run --warehouse-root reports/phase2d-demo --run-id RUN_ID --benchmark reports/phase2d-demo/benchmark.json
+uv run quantedge analytics-inspect-report --warehouse-root reports/phase2d-demo --report-id REPORT_ID
+uv run quantedge analytics-diagnostics --warehouse-root reports/phase2d-demo --report-id REPORT_ID
+```
+
+Use `--config PATH` for an AnalyticsConfig JSON document. Run the standalone analytics benchmark with `uv run python -m scripts.benchmark_phase2d_analytics WAREHOUSE RUN_ID`. Pass `--scaled-rows 0` to skip the separate large synthetic scan. The methodology, units and worked examples are in [Research methodology](docs/RESEARCH_METHODOLOGY.md).

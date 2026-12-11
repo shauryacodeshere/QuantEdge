@@ -26,6 +26,7 @@ from quantedge.backtesting.contracts import (
     ReplayStateSnapshot,
     ReproducibilityManifest,
     ResearchRunMode,
+    SessionClosingValuation,
     SimulationDiagnostics,
     SourceIdentityRecord,
     validate_authoritative_accounting_policy,
@@ -39,6 +40,12 @@ from quantedge.backtesting.exceptions import (
 from quantedge.backtesting.execution_sim import (
     OhlcExecutionSimulator,
     SimulationExecutionPolicy,
+)
+from quantedge.backtesting.fingerprints import (
+    accounting_digest,
+    canonical_bytes,
+    execution_digest,
+    result_digest,
 )
 from quantedge.backtesting.orders import ExecutionReport, FillRecord
 from quantedge.backtesting.replay import (
@@ -211,32 +218,40 @@ def _sha256_file_list(root: Path, rel_paths: list[Path]) -> str:
     return hasher.hexdigest()
 
 
-def resolve_source_identity(repo_root: Path | None = None) -> SourceIdentityRecord:
+def resolve_source_identity(
+    repo_root: Path | None = None, *, package_dir: Path | None = None
+) -> SourceIdentityRecord:
     """Compute honest code/lockfile digests & Git cleanliness excluding secrets and datasets."""
     root = (repo_root or Path.cwd()).resolve()
 
-    src_dir = root / "src" / "quantedge"
+    src_dir = package_dir or root / "src" / "quantedge"
     source_files: list[Path] = []
     if src_dir.is_dir():
         source_files.extend(
             p.relative_to(root)
             for p in sorted(src_dir.rglob("*.py"))
-            if "__pycache__" not in p.parts
+            if "__pycache__" not in p.parts and not p.is_symlink()
         )
     configs_dir = root / "configs"
-    if configs_dir.is_dir():
+    if package_dir is None and configs_dir.is_dir():
         source_files.extend(
-            p.relative_to(root) for p in sorted(configs_dir.glob("*.toml")) if p.is_file()
+            p.relative_to(root)
+            for p in sorted(configs_dir.glob("*.toml"))
+            if p.is_file() and not p.is_symlink()
         )
     for rel_name in ("pyproject.toml",):
         p = root / rel_name
-        if p.is_file():
+        if p.is_file() and not p.is_symlink():
             source_files.append(Path(rel_name))
     source_files = sorted(set(source_files), key=lambda item: item.as_posix())
     source_sha = _sha256_file_list(root, source_files)
 
     lock_path = root / "uv.lock"
-    lock_sha = hashlib.sha256(lock_path.read_bytes()).hexdigest() if lock_path.is_file() else None
+    lock_sha = (
+        hashlib.sha256(lock_path.read_bytes()).hexdigest()
+        if lock_path.is_file() and not lock_path.is_symlink()
+        else None
+    )
 
     git_sha: str | None = None
     dirty_flag: bool | None = None
@@ -754,6 +769,23 @@ def run_backtest_replay(
         last_ist_date: object = None
         latest_exec_prices: dict[str, Decimal] = {}
 
+        bounds: list[tuple[datetime, datetime]] = []
+        if persist_run and calendar is not None:
+            day = config.start_time_utc.astimezone(IST).date()
+            while day <= config.end_time_utc.astimezone(IST).date():
+                coverage = calendar.describe_date(day)
+                if (
+                    coverage.is_verified
+                    and coverage.is_trading_day
+                    and coverage.entry
+                    and coverage.entry.session
+                ):
+                    bounds.append(coverage.entry.session.bounds_utc(day))
+                day += timedelta(days=1)
+        bounds_by_close = {end: begin for begin, end in bounds}
+        final_bars: dict[str, datetime] = {}
+        closing_valuations: dict[datetime, SessionClosingValuation] = {}
+
         for raw_batch in iter_chronological_batches(
             file_paths=file_paths,
             config=config,
@@ -816,6 +848,47 @@ def run_backtest_replay(
                 if quotes:
                     accountant.update_market_quotes(quotes)
                 eq_snap = accountant.value_portfolio(as_of_utc=dec_dt)
+                if bounds_by_close:
+                    # Use the exact batch that completed the portfolio's closing marks.
+                    for obs in batch.observations:
+                        if obs.timeframe == exec_tf:
+                            nominal = obs.bar_close_time_utc
+                            opening = bounds_by_close.get(nominal)
+                            if (
+                                opening is not None
+                                and opening <= obs.bar_open_time_utc < nominal
+                                and obs.availability_time_utc is not None
+                                and obs.availability_source.value != "UNKNOWN"
+                                and obs.is_complete
+                            ):
+                                final_bars[obs.instrument_id] = nominal
+                            else:
+                                final_bars.pop(obs.instrument_id, None)
+                    if (
+                        last_bar_close_utc in bounds_by_close
+                        and last_bar_close_utc is not None
+                        and last_bar_close_utc not in closing_valuations
+                        and last_bar_close_utc.astimezone(IST).date()
+                        == dec_dt.astimezone(IST).date()
+                        and all(
+                            bounds_by_close[last_bar_close_utc] <= o.bar_open_time_utc
+                            and o.bar_close_time_utc <= last_bar_close_utc
+                            for o in batch.observations
+                        )
+                        and any(
+                            o.timeframe == exec_tf and o.bar_close_time_utc == last_bar_close_utc
+                            for o in batch.observations
+                        )
+                        and all(
+                            final_bars.get(i) == last_bar_close_utc for i in config.instrument_ids
+                        )
+                        and eq_snap.valuation_complete
+                        and not eq_snap.stale_instrument_ids
+                    ):
+                        closing_valuations[last_bar_close_utc] = SessionClosingValuation(
+                            session_close_utc=last_bar_close_utc,
+                            valuation_time_utc=eq_snap.snapshot_time_utc,
+                        )
                 port_view = PortfolioView(
                     as_of_utc=eq_snap.snapshot_time_utc,
                     cash_balance=eq_snap.cash_balance,
@@ -860,10 +933,7 @@ def run_backtest_replay(
                     )
                     signal_count += 1
                     batch_signals.append(sig)
-                    sig_bytes = json.dumps(
-                        sig.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-                    ).encode("utf-8")
-                    signal_digest_hasher.update(sig_bytes)
+                    signal_digest_hasher.update(canonical_bytes(sig.model_dump(mode="json")))
                     if config.collect_signals:
                         all_signals.append(sig)
                 # Step 8: New order proposal & pre-trade admission.
@@ -1028,21 +1098,14 @@ def run_backtest_replay(
         if simulator is not None and eff_exec_policy is not None:
             exec_report = simulator.build_report()
             exec_policy_digest = eff_exec_policy.policy_digest()
-            exec_fingerprint = hashlib.sha256(
-                json.dumps(
-                    {
-                        "execution_policy_digest": exec_policy_digest,
-                        "execution_report": exec_report.model_dump(mode="json"),
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            ).hexdigest()
+            exec_fingerprint = execution_digest(exec_report, exec_policy_digest)
 
         acct_report: AccountingReport | None = None
         acct_policy_digest: str | None = None
         sizing_policy_digest: str | None = None
         acct_fingerprint: str | None = None
+        evidence: dict[str, object] = {}
+        fee_digests = tuple(s.schedule_digest() for s in eff_fee_schedules)
         if accountant is not None and eff_acct_policy is not None:
             acct_report = accountant.build_report(
                 final_as_of_utc=last_tick_utc or last_bar_close_utc or config.end_time_utc
@@ -1050,7 +1113,6 @@ def run_backtest_replay(
             acct_policy_digest = eff_acct_policy.policy_digest()
             if eff_sizing_policy is not None:
                 sizing_policy_digest = eff_sizing_policy.policy_digest()
-            evidence: dict[str, object] = {}
             if settlement_calendar is not None:
                 evidence["settlement_calendar"] = settlement_calendar.identity_payload()
             if corporate_action_coverage is not None:
@@ -1062,25 +1124,9 @@ def run_backtest_replay(
                     record.model_dump(mode="json")
                     for record in corporate_action_ledger.latest_records()
                 ]
-            acct_fingerprint = hashlib.sha256(
-                json.dumps(
-                    {
-                        **evidence,
-                        "accounting_policy_digest": acct_policy_digest,
-                        "sizing_policy_digest": sizing_policy_digest,
-                        "fee_schedule_digests": [s.schedule_digest() for s in eff_fee_schedules],
-                        "accounting_report": acct_report.model_dump(
-                            mode="json",
-                            exclude={
-                                "equity_history_complete_persisted",
-                                "equity_history_ref",
-                            },
-                        ),
-                    },
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            ).hexdigest()
+            acct_fingerprint = accounting_digest(
+                acct_report, acct_policy_digest, sizing_policy_digest, fee_digests, evidence
+            )
 
         manifest = ReproducibilityManifest(
             dataset_ref=dataset_ref,
@@ -1097,7 +1143,7 @@ def run_backtest_replay(
             accounting_policy_digest=acct_policy_digest,
             sizing_policy=eff_sizing_policy,
             sizing_policy_digest=sizing_policy_digest,
-            fee_schedule_digests=tuple(s.schedule_digest() for s in eff_fee_schedules),
+            fee_schedule_digests=fee_digests,
             seed=config.seed,
             code_revision=resolved_code_rev,
             source_identity=src_identity,
@@ -1110,28 +1156,10 @@ def run_backtest_replay(
             signals_emitted_count=signal_count,
         )
 
-        # Deterministic fingerprint strictly excludes unique run_id, wall clocks, and code_revision
-        fingerprint_payload: dict[str, object] = {
-            "dataset_snapshot_digest": dataset_ref.snapshot_digest,
-            "reference_snapshot_id": manifest.reference_snapshot_id,
-            "quality_report_ref": (
-                quality_ref.model_dump(mode="json") if quality_ref is not None else None
-            ),
-            "strategy_config_digest": manifest.strategy_config_digest,
-            "backtest_config_digest": manifest.backtest_config_digest,
-            "replay_state": replay_state.model_dump(mode="json"),
-            "diagnostics": diagnostics.model_dump(mode="json"),
-            "signals_sha256": signal_digest_hasher.hexdigest(),
-        }
-        if exec_fingerprint is not None:
-            fingerprint_payload["execution_policy_digest"] = exec_policy_digest
-            fingerprint_payload["execution_fingerprint_sha256"] = exec_fingerprint
-        if acct_fingerprint is not None:
-            fingerprint_payload["accounting_policy_digest"] = acct_policy_digest
-            fingerprint_payload["accounting_fingerprint_sha256"] = acct_fingerprint
-        result_fingerprint = hashlib.sha256(
-            json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
+        signals_sha256 = signal_digest_hasher.hexdigest()
+        result_fingerprint = result_digest(
+            manifest, replay_state, diagnostics, signals_sha256, exec_fingerprint, acct_fingerprint
+        )
 
         finished_at_utc = datetime.now(UTC)
         wall_s = round(time.perf_counter() - t_perf_start, 6)
@@ -1157,6 +1185,20 @@ def run_backtest_replay(
         )
 
         if persist_run:
+            result = result.model_copy(
+                update={
+                    "integrity_version": "1.0",
+                    "accounting_evidence": evidence,
+                    "signals_sha256": signals_sha256,
+                    "closing_valuations": tuple(closing_valuations.values()),
+                    "session_bounds": tuple(bounds) if calendar is not None else None,
+                    "position_fill_entries": tuple(
+                        e for e in accountant.position_ledger.entries if e.fill_id
+                    )
+                    if accountant is not None
+                    else None,
+                }
+            )
             result = BacktestRunStore(warehouse.config.warehouse_root).save_run(
                 result, accountant=accountant
             )

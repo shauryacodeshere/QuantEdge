@@ -701,12 +701,16 @@ class OhlcExecutionSimulator:
             return ()
 
         batch_fills: list[FillRecord] = []
-        by_instrument: dict[str, list[CandleObservation]] = {}
-        for obs in sorted(
+        # Preserve instrument ordering within each trading day, then roll forward once.
+        ordered_bars = sorted(
             exec_bars,
-            key=lambda c: (c.bar_open_time_utc, c.instrument_id, c.sequence_number),
-        ):
-            by_instrument.setdefault(obs.instrument_id, []).append(obs)
+            key=lambda bar: (
+                bar.bar_open_time_utc.astimezone(IST).date(),
+                bar.instrument_id,
+                bar.bar_open_time_utc,
+                bar.sequence_number,
+            ),
+        )
 
         for obs in exec_bars:
             bar_date = obs.bar_open_time_utc.astimezone(IST).date()
@@ -714,47 +718,52 @@ class OhlcExecutionSimulator:
             if prev is None or obs.bar_close_time_utc > prev:
                 self._last_close_utc_by_date[bar_date] = obs.bar_close_time_utc
 
-        for instrument_id in sorted(by_instrument):
-            for bar in by_instrument[instrument_id]:
-                inst_tf_key = (instrument_id, bar.timeframe.value)
-                bar_open_utc = bar.bar_open_time_utc.astimezone(UTC)
-                prev_open = self._last_bar_open_utc_by_inst_tf.get(inst_tf_key)
-                if prev_open is not None and bar_open_utc <= prev_open:
-                    self._duplicate_bar_skips += 1
-                    continue
+        for bar in ordered_bars:
+            instrument_id = bar.instrument_id
+            bar_ist_date = bar.bar_open_time_utc.astimezone(IST).date()
+            if (
+                self._last_processed_ist_date is not None
+                and bar_ist_date < self._last_processed_ist_date
+            ):
+                continue
+            inst_tf_key = (instrument_id, bar.timeframe.value)
+            bar_open_utc = bar.bar_open_time_utc.astimezone(UTC)
+            prev_open = self._last_bar_open_utc_by_inst_tf.get(inst_tf_key)
+            if prev_open is not None and bar_open_utc <= prev_open:
+                self._duplicate_bar_skips += 1
+                continue
 
-                self._last_bar_open_utc_by_inst_tf[inst_tf_key] = bar_open_utc
+            self._last_bar_open_utc_by_inst_tf[inst_tf_key] = bar_open_utc
 
-                bar_ist_date = bar.bar_open_time_utc.astimezone(IST).date()
-                if (
-                    self._last_processed_ist_date is not None
-                    and bar_ist_date > self._last_processed_ist_date
-                ):
-                    prev_close = self._last_close_utc_by_date.get(self._last_processed_ist_date)
-                    if prev_close is not None:
-                        self.expire_day_orders(
-                            session_close_utc=prev_close,
-                            visible_at_utc=bar.effective_availability_time_utc,
-                            reason="PRIOR_DAY_SESSION_ENDED",
-                        )
-                    if self._accountant is not None:
-                        self._accountant.reconcile_end_of_session(
-                            trading_date=self._last_processed_ist_date,
-                            at_utc=prev_close or bar.effective_availability_time_utc,
-                        )
-                        self._accountant.advance_trading_day(
-                            new_trading_date=bar_ist_date,
-                            at_utc=bar.effective_availability_time_utc,
-                        )
-                self._last_processed_ist_date = bar_ist_date
+            if (
+                self._last_processed_ist_date is not None
+                and bar_ist_date > self._last_processed_ist_date
+            ):
+                prev_close = self._last_close_utc_by_date.get(self._last_processed_ist_date)
+                if prev_close is not None:
+                    self.expire_day_orders(
+                        session_close_utc=prev_close,
+                        visible_at_utc=bar.effective_availability_time_utc,
+                        reason="PRIOR_DAY_SESSION_ENDED",
+                    )
+                if self._accountant is not None:
+                    self._accountant.reconcile_end_of_session(
+                        trading_date=self._last_processed_ist_date,
+                        at_utc=prev_close or bar.effective_availability_time_utc,
+                    )
+                    self._accountant.advance_trading_day(
+                        new_trading_date=bar_ist_date,
+                        at_utc=bar.effective_availability_time_utc,
+                    )
+            self._last_processed_ist_date = bar_ist_date
 
-                fills_on_bar = self._evaluate_instrument_bar(
-                    instrument_id=instrument_id,
-                    bar=bar,
-                    calendar=calendar,
-                    registry=registry,
-                )
-                batch_fills.extend(fills_on_bar)
+            fills_on_bar = self._evaluate_instrument_bar(
+                instrument_id=instrument_id,
+                bar=bar,
+                calendar=calendar,
+                registry=registry,
+            )
+            batch_fills.extend(fills_on_bar)
 
         if is_session_close and exec_bars:
             close_utc = max(obs.bar_close_time_utc for obs in exec_bars)

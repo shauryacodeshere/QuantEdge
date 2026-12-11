@@ -428,3 +428,13 @@ Settlement evidence includes policy dates, a source document and an independentl
 Intraday liquidation submits an ordinary sell after the configured pre-close cutoff. It must fill on an eligible subsequent bar with sufficient liquidity. Outstanding intraday inventory fails the run at session end regardless of the portfolio default. Overnight conversion and historical fee recomputation remain unsupported.
 
 Persisted accounting runs write a complete, ordered Parquet history alongside the JSON report. The bounded JSON preview supports inspection. Consumers needing every observation must call replay with `persist_run=True` and exhaust `BacktestRunStore.load_equity_history` to verify the logical checksum. Pre-audit runs without a complete artifact require a replay for analytics. Accounting fingerprints incorporate supplied clearing-calendar and corporate-action evidence. Existing saved fingerprints retain their original meaning.
+
+## ADR-038 — Offline analytics over verified accounting artifacts
+
+Performance evaluation reads an immutable completed replay and exhausts its checksum-verified equity stream. The saved position fill deltas and session bounds are optional additive evidence. This preserves weighted-average accounting, historical eligibility and the behavior of existing callers. Recovering trades from order counts or imputing session closes would distort win rates and volatility. Existing reports expose unavailable metrics when this evidence is missing. Analytics has no broker dependency and the event loop does not import analytics. Source replay and report artifacts use separate storage paths.
+
+### ADR-039 — Bind offline analytics to replay evidence
+
+A versioned replay evidence digest covers attribution records and their source result. Replay and analytics share the historical logical digest formulas, which preserves persistence-independent result identity. Analytics verifies producer inputs when available and labels legacy integrity explicitly. Digests detect inconsistent artifacts and require a trusted copy for authentication. The analytics implementation identity covers package source, project metadata, the dependency lock when present, and active metric and Parquet dependencies. Credentials and generated artifacts fall outside this source scope.
+
+A replay batch can contain observations from several sessions at one effective availability time. Execution processes trading dates in ascending order and retains the existing instrument order within each date. Once the simulator rolls forward, older bars receive no execution opportunity. Accounting retains its existing cross-date fill-recognition guard.

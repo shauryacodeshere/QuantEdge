@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -28,6 +28,7 @@ from quantedge.portfolio import (
     SaleProceedsAvailabilityMode,
     SettlementVerificationStatus,
 )
+from quantedge.portfolio.position_ledger import PositionLedgerEntry
 from quantedge.storage import (
     DatasetHealthState,
     DatasetLifecycleState,
@@ -496,11 +497,27 @@ class BacktestRunIdentity(BaseModel):
         return _require_utc(value, str(info.field_name))
 
 
+class SessionClosingValuation(BaseModel):
+    """Attribution emitted by replay when all closing bars have reached accounting."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    session_close_utc: datetime
+    valuation_time_utc: datetime
+
+
 class BacktestReplayResult(BaseModel):
     """Complete output of a Phase 2A historical market replay (no fills/accounting)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Optional persisted evidence introduced in Phase 2D. Older run files remain readable.
+    position_fill_entries: tuple[PositionLedgerEntry, ...] | None = None
+    closing_valuations: tuple[SessionClosingValuation, ...] | None = None
+    session_bounds: tuple[tuple[datetime, datetime], ...] | None = None
+    integrity_version: Literal["1.0"] | None = None
+    accounting_evidence: dict[str, object] | None = None
+    signals_sha256: str | None = None
+    evidence_sha256: str | None = None
     identity: BacktestRunIdentity
     config: BacktestConfig
     manifest: ReproducibilityManifest

@@ -59,3 +59,5 @@ Before any task or pull request is accepted:
 3. `uv run ruff format --check .` passes.
 4. `uv run mypy src` passes in strict mode.
 5. In Phase 0+, CLI `quantedge version` and `quantedge health-check` execute cleanly without contacting external brokers.
+
+Phase 2D verification covers independent sample-risk arithmetic, randomized drawdown paths, exact-interval benchmark regression, degenerate ratios, position episodes, fee attribution, irregular exposure weighting, unsupported flows, stale marks, missing history, corrupt reports and artifacts, policy-sensitive identity, CLI round trips and byte-for-byte source preservation. Run `uv run pytest -k phase2d` for focused diagnostics. The separate `scripts/benchmark_phase2d_analytics.py` benchmarks saved artifacts and a one-million-row Parquet scan. Replay creation is outside the timed evaluation.
