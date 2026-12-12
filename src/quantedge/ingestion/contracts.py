@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from quantedge.ingestion.exceptions import InvalidSymbolError
 from quantedge.market_data import (
+    Exchange,
     InstrumentNotFoundError,
     InstrumentRegistry,
     InstrumentType,
@@ -38,6 +39,23 @@ class ResponseStatus(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+class AdvertisedHistoryCoverage(BaseModel):
+    """Provider-confirmed product depth, separate from per-instrument observations."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    exchange: Exchange | None = None
+    timeframe: Timeframe
+    earliest_date: date | None = None
+    rolling_years: int | None = Field(default=None, ge=1)
+    evidence_reference: str
+
+    @model_validator(mode="after")
+    def _validate_depth(self) -> AdvertisedHistoryCoverage:
+        if (self.earliest_date is None) == (self.rolling_years is None):
+            raise ValueError("Specify exactly one historical coverage boundary.")
+        return self
+
+
 class ProviderCapabilities(BaseModel):
     """Static and plan-scoped capabilities declared by a market data provider."""
 
@@ -50,6 +68,7 @@ class ProviderCapabilities(BaseModel):
     max_daily_days_per_request: int = Field(ge=1)
     supports_index_volume: bool = Field(default=False)
     requires_daily_auth: bool = Field(default=True)
+    advertised_history: tuple[AdvertisedHistoryCoverage, ...] = ()
 
 
 class AuthenticationState(BaseModel):

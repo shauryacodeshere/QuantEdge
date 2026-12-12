@@ -24,6 +24,7 @@ from quantedge.backtesting.exceptions import (
     BacktestGovernanceError,
     BacktestLookaheadError,
 )
+from quantedge.features.output import FeatureView
 from quantedge.market_data import (
     IST,
     AdjustmentStatus,
@@ -46,6 +47,8 @@ from quantedge.storage import (
     WarehouseQueryError,
     resolve_safe_path,
 )
+from quantedge.strategies.delivery import DeliveryView
+from quantedge.strategies.intraday import IntradayView
 
 _TIMEFRAME_ORDER = {
     Timeframe.M1.value: 1,
@@ -82,6 +85,9 @@ class TimeBoundedStrategyContext:
         self._current_time_utc: datetime | None = None
         self._earliest_executable_time_utc: datetime | None = None
         self._is_warmup = False
+        self._feature_view: FeatureView | None = None
+        self._intraday_view: IntradayView | None = None
+        self._delivery_view: DeliveryView | None = None
         self._portfolio_snapshot: PortfolioView | None = None
         self._total_buffer_items = 0
         self.peak_buffer_items = 0
@@ -115,6 +121,18 @@ class TimeBoundedStrategyContext:
         """Return causal read-only portfolio view strictly `<= current_time_utc`, or None."""
         return self._portfolio_snapshot
 
+    @property
+    def feature_view(self) -> FeatureView | None:
+        return self._feature_view
+
+    @property
+    def intraday_view(self) -> IntradayView | None:
+        return self._intraday_view
+
+    @property
+    def delivery_view(self) -> DeliveryView | None:
+        return self._delivery_view
+
     def begin_tick(
         self,
         *,
@@ -123,6 +141,9 @@ class TimeBoundedStrategyContext:
         is_warmup: bool,
         observations: tuple[CandleObservation, ...],
         portfolio_snapshot: PortfolioView | None = None,
+        feature_view: FeatureView | None = None,
+        intraday_view: IntradayView | None = None,
+        delivery_view: DeliveryView | None = None,
     ) -> None:
         """Commit observations and portfolio view whose timestamps are `<= decision_time_utc`."""
         self._current_time_utc = decision_time_utc
@@ -134,6 +155,11 @@ class TimeBoundedStrategyContext:
                 f"blocked at decision_time={decision_time_utc.isoformat()}."
             )
         self._portfolio_snapshot = portfolio_snapshot
+        if feature_view is not None and feature_view.decision_time_utc != decision_time_utc:
+            raise BacktestLookaheadError("Feature view does not match current replay decision.")
+        self._feature_view = feature_view
+        self._intraday_view = intraday_view
+        self._delivery_view = delivery_view
 
         for obs in observations:
             if obs.effective_availability_time_utc > decision_time_utc:
@@ -397,18 +423,20 @@ class _SessionFilterHelper:
                 int,  # post_close_limit_us
             ],
         ] = {}
+        self._cache_key_as_of: dict[int, datetime | None] = {}
         self._post_close_flag = DataQualityFlag.POST_CLOSE_SESSION.value
 
     def _get_day_info(
-        self, day_idx: int, bar_open_utc: datetime
+        self, day_idx: int, bar_open_utc: datetime, known_as_of_utc: datetime | None
     ) -> tuple[date, bool, bool, tuple[tuple[int, int], ...], int, int]:
         cached = self._day_cache.get(day_idx)
-        if cached is not None:
+        if cached is not None and self._cache_key_as_of[day_idx] == known_as_of_utc:
             return cached
         if self._calendar is None:
             raise BacktestDataError("SessionFilterHelper requires calendar for _get_day_info.")
         trading_d = bar_open_utc.astimezone(IST).date()
-        cov = self._calendar.describe_date(trading_d)
+        cov = self._calendar.describe_date_as_of(trading_d, known_as_of_utc=known_as_of_utc)
+        self._cache_key_as_of[day_idx] = known_as_of_utc
         info: tuple[date, bool, bool, tuple[tuple[int, int], ...], int, int]
         if cov.status == CalendarDayStatus.MISSING_CALENDAR_COVERAGE:
             if self._policy == SessionFilterPolicy.ALLOW_UNVERIFIED_CALENDAR:
@@ -443,8 +471,11 @@ class _SessionFilterHelper:
         close_us: int,
         bar_open_utc: datetime,
         quality_flags: tuple[str, ...],
+        known_as_of_utc: datetime | None = None,
     ) -> tuple[date | None, bool, bool, bool]:
         """Return `(ist_trading_date, keep_bar, is_post_close_filtered, is_special_session)`."""
+        if DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value in quality_flags:
+            return None, False, True, False
         if self._exclude_post_close and self._post_close_flag in quality_flags:
             return None, False, True, False
 
@@ -453,7 +484,7 @@ class _SessionFilterHelper:
 
         day_idx = (open_us + _IST_OFFSET_US) // _US_PER_DAY
         trading_d, is_trading, is_special, segs_us, outer_close_us, post_limit_us = (
-            self._get_day_info(day_idx, bar_open_utc)
+            self._get_day_info(day_idx, bar_open_utc, known_as_of_utc)
         )
         if (
             not segs_us
@@ -496,6 +527,7 @@ def iter_chronological_batches(
     config: BacktestConfig,
     calendar: ExchangeCalendar | None,
     counters: ReplayCounters,
+    point_in_time_sessions: bool = False,
 ) -> Iterator[ObservationBatch]:
     """Stream simultaneous causal `ObservationBatch` groups chronologically from DuckDB."""
     if not file_paths:
@@ -630,6 +662,9 @@ def iter_chronological_batches(
                     close_us=close_us,
                     bar_open_utc=open_dt,
                     quality_flags=qf_tuple,
+                    known_as_of_utc=_cached_utc(eff_avail_us)
+                    if config.features or point_in_time_sessions
+                    else None,
                 )
                 if not keep:
                     if post_close_filtered:

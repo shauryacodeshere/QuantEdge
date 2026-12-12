@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -367,6 +367,38 @@ class ExecutionDiagnostics(BaseModel):
     )
 
 
+_ProtectionEnd = Literal["stop_eligible", "position_closed", "observation_ended"]
+
+
+class InitialProtectionInterval(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    instrument_id: str
+    entry_fill_id: str
+    entry_quantity: int
+    fill_time_utc: datetime
+    recognized_at_utc: datetime
+    ended_at_utc: datetime
+    end_reason: _ProtectionEnd
+
+
+class ProtectionDiagnostics(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    entry_fills: int
+    max_unprotected_quantity: int
+    max_recognition_delay_microseconds: int
+    max_initial_exposure_microseconds: int
+    initial_intervals_without_eligible_stop: int
+    unprotected_candles: int
+    confirmed_breach_candles: int
+    ambiguous_breach_candles: int
+    max_confirmed_adverse_excursion_inr_per_share: Decimal
+    max_possible_adverse_excursion_inr_per_share: Decimal
+    recent_initial_intervals: tuple[InitialProtectionInterval, ...]
+
+
 class ExecutionReport(BaseModel):
     """Immutable summary of order lifecycle transitions, fills, and simulation diagnostics."""
 
@@ -377,6 +409,7 @@ class ExecutionReport(BaseModel):
     fills: tuple[FillRecord, ...]
     audit_events: tuple[OrderAuditEvent, ...]
     diagnostics: ExecutionDiagnostics
+    protection: ProtectionDiagnostics | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class OrderStateMachine:

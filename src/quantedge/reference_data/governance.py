@@ -2,33 +2,103 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from quantedge.reference_data.contracts import (
+    ProviderFindingStatus,
+    ProviderGovernanceFinding,
     SourceAcquisitionChecklistItem,
     SourceGovernanceRecord,
     VerificationStatus,
 )
 
+FYERS_WRITTEN_REFERENCE = "FYERS support, Rupesh Kumar Jha, 2026-12-11 (owner supplied)"
+FYERS_WRITTEN_DATE = date(2026, 12, 11)
+
+
+def fyers_confirmed_governance() -> SourceGovernanceRecord:
+    """Scoped findings from the owner-supplied written response."""
+    rows = (
+        ("LOCAL_HISTORICAL_STORAGE", "CONFIRMED", "Individual storage for personal research."),
+        (
+            "PERSONAL_BACKTESTING_AND_ML",
+            "CONFIRMED",
+            "Offline backtesting and statistical/ML development for own trading and investing.",
+        ),
+        (
+            "SEPARATE_ACTIVATION_REQUIRED",
+            "DENIED",
+            "Permitted personal uses require no separate activation.",
+        ),
+        ("PAPER_OR_VIRTUAL_TRADING", "DENIED", "Paper and virtual trading usage is prohibited."),
+        (
+            "RAW_PRICE_AVAILABILITY",
+            "DENIED",
+            "API does not provide original unadjusted historical equity prices.",
+        ),
+        (
+            "EQUITY_PRICE_ADJUSTMENT",
+            "CONFIRMED",
+            "Historical prices reflect splits, bonus issues and cash dividends.",
+        ),
+        ("HISTORICAL_VOLUME_ADJUSTMENT", "CONFIRMED", "Historical equity volumes are adjusted."),
+        (
+            "POST_CLOSE_CANDLE_INTERPRETATION",
+            "CONFIRMED",
+            "15:30-15:39 IST one-minute bars represent CAS for eligible stocks.",
+        ),
+        ("PRIVATE_CLOUD_STORAGE", "UNRESOLVED", "Private VPS storage remains unresolved."),
+        (
+            "RETENTION_POST_SUBSCRIPTION_EXPIRY",
+            "UNRESOLVED",
+            "Post-subscription retention remains unresolved.",
+        ),
+        (
+            "CORPORATE_ACTION_ADJUSTMENT_METHOD",
+            "UNRESOLVED",
+            "Exact adjustment factors and methodology remain unresolved.",
+        ),
+        (
+            "RETROSPECTIVE_REVISIONS",
+            "UNRESOLVED",
+            "Provider revision and restatement behavior remain unresolved.",
+        ),
+        (
+            "REALTIME_PAPER_RESTRICTION_SCOPE",
+            "UNRESOLVED",
+            "Scope of the real-time paper-trading restriction remains unresolved.",
+        ),
+        ("CROSS_BROKER_SIGNALS", "UNRESOLVED", "Cross-broker signal usage remains unresolved."),
+    )
+    return SourceGovernanceRecord(
+        schema_version="1.1.0",
+        source_id="fyers_historical_api",
+        source_name="FYERS API v3 Historical Market Data",
+        verification_status=VerificationStatus.PARTIALLY_VERIFIED,
+        local_storage_approved=True,
+        derived_research_approved=True,
+        written_response_date=FYERS_WRITTEN_DATE,
+        permission_evidence=(FYERS_WRITTEN_REFERENCE,),
+        provider_findings=tuple(
+            ProviderGovernanceFinding(
+                topic=topic, status=ProviderFindingStatus(status), summary=summary
+            )
+            for topic, status, summary in rows
+        ),
+        applicable_restrictions=(
+            "Individual personal research only.",
+            "Paper and virtual trading prohibited.",
+        ),
+    )
+
 
 def default_external_source_governance() -> tuple[SourceGovernanceRecord, ...]:
-    """Return baseline unapproved governance records for all external data sources.
+    """Return baseline governance records for external data sources.
 
-    All permissions default to `False` until explicit documentary or written approval exists.
+    The FYERS entry includes scoped written findings. Other sources keep unapproved defaults.
     """
     return (
-        SourceGovernanceRecord(
-            source_id="fyers_historical_api",
-            source_name="FYERS API v3 Historical Market Data",
-            verification_status=VerificationStatus.UNVERIFIED,
-            applicable_restrictions=(
-                "Historical download & local retention beyond active subscription unverified.",
-                "Redistribution and cloud caching require written vendor clarification.",
-                "Historical cash-dividend adjustment status remains UNVERIFIED.",
-            ),
-            notes=(
-                "Phase 1B.2 confirmed split/bonus adjustment for 2 sampled equities; "
-                "all licensing/retention permissions remain unapproved defaults."
-            ),
-        ),
+        fyers_confirmed_governance(),
         SourceGovernanceRecord(
             source_id="nse_official_calendars",
             source_name="NSE Official Trading Calendars & Circulars",
@@ -144,17 +214,17 @@ def default_source_acquisition_checklist() -> tuple[SourceAcquisitionChecklistIt
                 "FYERS API terms, local retention, cloud archival, and adjustment clarification"
             ),
             required_information=(
-                "Written clarification on storing historical FYERS OHLCV locally for research.",
+                "Scope of real-time paper restriction and cross-broker signals.",
                 "Retention obligations if Standard/Prime subscription lapses or terminates.",
                 "Whether cloud VPS storage for single-owner automated trading is permitted.",
-                "Confirmation of dividend adjustment, 15:30-15:39 IST origin, and raw prices.",
+                "Exact adjustments, revision behavior and historical CAS eligibility evidence.",
             ),
             official_source_verification_needed=True,
             written_vendor_clarification_needed=True,
             status=VerificationStatus.UNVERIFIED,
             blockers=(
-                "Written clarification from FYERS support/legal pending.",
-                "Cash-dividend adjustment behavior remains empirically UNVERIFIED.",
+                "Follow-up FYERS clarification pending for unresolved uses.",
+                "Raw equity history unavailable through FYERS.",
             ),
         ),
     )
@@ -168,8 +238,8 @@ def prioritized_acquisition_roadmap() -> dict[str, tuple[dict[str, str], ...]]:
                 "priority": "P0",
                 "item_id": "CHK-FYERS-01",
                 "requirement": (
-                    "Written FYERS confirmation of local personal storage, post-close 15:30-15:39 "
-                    "origin, and raw vs dividend adjustment rules."
+                    "Resolve retention, VPS and cross-broker scope. Acquire dated "
+                    "CAS eligibility and independent raw-price evidence."
                 ),
             },
             {

@@ -80,6 +80,10 @@ def result_digest(
         "diagnostics": diagnostics.model_dump(mode="json"),
         "signals_sha256": signals_sha256,
     }
+    if manifest.universe_provenance is not None:
+        payload["universe_provenance"] = manifest.universe_provenance.model_dump(mode="json")
+    if manifest.feature_manifest is not None:
+        payload["feature_manifest_id"] = manifest.feature_manifest.manifest_id
     if execution_sha256 is not None:
         payload.update(
             execution_policy_digest=manifest.execution_policy_digest,

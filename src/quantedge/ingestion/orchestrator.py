@@ -52,6 +52,7 @@ from quantedge.ingestion.jobs import (
     JobStatus,
 )
 from quantedge.market_data import (
+    CANDLE_SCHEMA_VERSION,
     AdjustmentStatus,
     ExchangeCalendar,
     InstrumentRegistry,
@@ -116,6 +117,14 @@ class IngestionOrchestrator:
         if settings.execution_mode == ExecutionMode.LIVE:
             raise UnsafeExecutionModeError(
                 "IngestionOrchestrator refuses LIVE execution mode by safety policy."
+            )
+
+        if (
+            settings.execution_mode == ExecutionMode.PAPER
+            and provider.capabilities.provider_name.casefold() == "fyers"
+        ):
+            raise IngestionGovernanceError(
+                "FYERS data usage for paper or virtual trading is prohibited."
             )
 
         # Fail closed against caller-supplied `provider_is_mocked=True` spoofing real transport.
@@ -629,7 +638,12 @@ class IngestionOrchestrator:
             dataset_version=job.dataset_version,
             layer=WarehouseLayer.SILVER,
             source=job.provider,
-            adjustment_status=AdjustmentStatus.UNVERIFIED,
+            adjustment_status=AdjustmentStatus(response.candles["adjustment_status"][0])
+            if response.candles.height
+            else AdjustmentStatus.UNVERIFIED,
+            candle_schema_version=response.candles["schema_version"][0]
+            if response.candles.height
+            else CANDLE_SCHEMA_VERSION,
         )
 
         self._trigger_fault("before_silver_write")

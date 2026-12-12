@@ -159,7 +159,7 @@
 ## 2. Pending Tasks
 
 - **Phase 1C.5B & 1C.5C *(Open — Pending Owner Approval, External Reference Data & Written FYERS Clarifications)*:**
-  - Obtain written FYERS responses (`pilot-governance-checklist` 8 items).
+  - Resolve outstanding FYERS questions listed in `pilot-governance-checklist`. The 11 December 2026 response established scoped personal-use permissions.
   - Acquire and verify authoritative external NSE holiday circulars (`2021: NSE/CMTR/46623`, `2022: NSE/CMTR/50560`, `2023: NSE/CMTR/54757`, `2024: NSE/CMTR/59722`, `2025: NSE/CMTR/65587` — noting annual circulars alone are insufficient without amendments, Muhurat sessions, and exceptional closures/special Saturday sessions), corporate actions, constituents, and delisting records.
 - **Phase 2D and 2E** are complete. Phase 5 production risk controls remain pending.
 
@@ -225,3 +225,110 @@ The full suite passed all 171 tests. Offline lock and environment checks, Ruff, 
 ## v0.5.0 synthetic research checkpoint
 
 Offline performance analytics, causal session-close attribution, statistical reliability warnings, replay fingerprint verification, open-episode P&L and fee attribution, and mixed-session execution ordering are complete. Integrated verification reconciled 1,012,500 candles, 973 fills and 20,252 equity observations. Report reload and repeated evaluation matched. External FYERS licensing and usage clarification, authoritative reference-data acquisition (Phase 1C.5B), and the real historical pilot (Phase 1C.5C) remain pending.
+
+## Phase 1C.5B.1 FYERS written clarification
+
+Recorded the owner-supplied written response from Rupesh Kumar Jha on 11 December 2026. Scoped personal offline research is confirmed. Paper and virtual trading are prohibited. Advertised Standard and Prime depth is recorded separately from instrument-level verification. New FYERS equity OHLCV uses the provider-adjusted convention. Older datasets retain their labels. Documented CAS windows and instrument eligibility drive classification. Unresolved auction candidates remain quarantined.
+
+The offline suite passed all 176 tests. Focused regressions, Ruff lint and formatting, Mypy and git diff --check passed. Private VPS storage, post-subscription retention, exact adjustment calculations and retroactive revisions, real-time paper scope, cross-broker signals, external reference data and independent raw execution prices remain unresolved. Operational real ingestion, archival and live execution gates remain closed.
+
+## Phase 3A point-in-time feature infrastructure — pending owner review
+
+Added versioned specifications and provenance, a bounded rolling kernel shared by historical batches and replay, a decision-scoped strategy feature view and a long-form Polars schema. The synthetic warehouse probe checked delayed availability, warm-up and stable persisted replay fingerprints. A future calendar revision left earlier outputs invariant. Phase 1C.5B.1 restrictions remain in force.
+
+The final unprofiled synthetic feature pass consumed 1,012,500 candles across 50 instruments and 54 sessions. Four specifications produced 4,050,000 rows, with 3,931,200 valid values. Generation and feature evaluation took 13.737 seconds (73,709 candles/s) with 115.17 MiB peak process RSS. The rolling buffers reached their 1,400-pair limit. This measurement covers generated observations and the feature kernel. It excludes warehouse decoding, execution and feature-table export.
+
+All 183 tests passed, including seven Phase 3A tests. Ruff lint and format checks passed across 149 files, Mypy passed across 91 source files, and git diff --check passed. Package version remains 0.5.0.
+
+## Phase 3B.1 core financial indicators — pending owner review
+
+Added EMA, Wilder RSI, MACD with signal and histogram, ROC, true range and Wilder ATR, Bollinger bands, per-timeframe sample return volatility and rolling Z-score to the existing feature streams. SMA retains methodology 1.0. Independent Decimal fixtures verified recursive seeding and smoothing. Tests covered constant and directional prices, delayed data, invalid OHLC, gap resets and verified overnight carry. ADR-042 and the methodology record the conventions.
+
+The unprofiled Phase 3B.1 pass evaluated 1,012,500 synthetic OHLC candles across 50 instruments and 54 sessions with 16 scalar specifications. It emitted 16,200,000 rows, including 15,514,200 valid values, in 40.833 seconds (24,796 candles/s) with 115.97 MiB peak process RSS. It reached 2,250 retained samples and used 350 fixed-size recursive nodes. This workload includes synthetic observation generation and feature calculation. Phase 3A measured four specs, so candle throughput cannot measure the performance change of an identical workload.
+
+All 190 tests passed. Ruff lint and format passed across 151 files, Mypy checked 92 source files, and git diff --check passed. Version remains 0.5.0. Provider adjustment limitations and operational safety gates remain in force.
+
+## Phase 3B.2 advanced indicators and causal alignment — pending owner review
+
+Added approximate candle session VWAP, trailing and same-slot relative volume, OBV, MFI, Wilder directional indicators and ADX, paired-return correlation and beta, arithmetic and geometric benchmark-relative returns, opening gaps and session progress. The same replay and historical feature engine now resolves explicit backward availability joins across timeframes and instruments. Tests cover equal-close staging, delayed or missing inputs, stale values, zero and missing volume, action and calendar evidence, future-data invariance and batch/incremental parity. Existing operational gates remain in force.
+
+The unprofiled synthetic pass evaluated 1,012,500 one-minute OHLCV observations and 4,050 synthetic five-minute dependency observations across 50 instruments and 54 sessions. Fifteen output specifications emitted 15,187,500 rows, including 13,438,150 valid values. Generation and feature evaluation took 67.575 seconds (15,043 input candles/s and 224,749 output rows/s) with 167.52 MiB peak process RSS. The engine retained 377,954 samples at the end against a capacity of 1,442,954, plus 200 fixed-size smoothing nodes. The capacity allows all local slots and the retained-sample measure excludes immutable source evidence and output chunks. The run uses mixed timeframes, variable synthetic volume and dependency joins. Earlier phases measured four or 16 different specs on one-minute inputs, so throughput does not measure an equivalent workload. This pass excludes warehouse I/O, strategy execution and feature-table export.
+
+The 23 focused feature tests and full 200-test suite passed. Ruff lint and formatting passed across 155 files, Mypy checked 94 source files and git diff --check passed. Package version remains 0.5.0.
+
+## Phase 3C deterministic market regimes — pending owner review
+
+Added independent direction, strength and volatility labels, per-dimension evidence, hysteresis and consecutive confirmation. Regimes consume registered native EMA, ADX and normalized ATR or return volatility. The versioned registrations are bound to the feature manifest. Instrument and benchmark scopes remain distinct in the strategy's decision view. ADR-044 records the native-cadence and prior-window conventions.
+
+One synthetic pass processed 1,012,500 one-minute candles across 50 instruments and 54 sessions, using EMA(12), EMA(26), ADX(14) and normalized ATR(14). It produced 4,050,000 numeric values and 1,032,750 regime observations, including a separate benchmark scope. Runtime was 28.520 seconds (35,501 candles/s) and peak process RSS was 121.02 MiB on arm64 with Python 3.12.14. Timers within the same pass measured 18.819 seconds for feature updates and staging and 6.462 seconds for the regime kernel. The remaining time includes synthetic generation, input validation, view construction and tallying. The 51 regime streams retained 5,100 of 5,100 reference samples, stored in FIFO and sorted representations, plus three transition trackers each. The feature engine retained 100 of 100 samples and 350 fixed-size smoothing nodes. The workload measures feature and regime evaluation without warehouse I/O or execution simulation.
+
+The 33 focused tests passed, including a delayed warehouse replay with persisted manifest verification. The full suite passed all 209 tests. Ruff lint and format passed across 159 files, Mypy checked 96 source files, and git diff --check passed. Package version remains 0.5.0 and the operational gates remain in force.
+
+## Phase 3D.1 baseline intraday strategies — pending owner review
+
+Implemented independent opening range breakout, VWAP trend following and statistical mean reversion plugins. Added a managed replay path for IOC entries, recognized-fill protection, configurable stop-distance sizing, and causal liquidation. ADR-045 records the simulator boundary. Baselines remain exploratory raw-price research only. Open operational and external data gates remain in force.
+
+The combined synthetic benchmark ran three persisted replays over 35 one-minute candles per session, 12 instruments and 20 sessions per strategy. It processed 25,200 candle observations in 2.901 seconds including fixture creation, persistence and analytics (8,687 candles/s), with 278.75 MiB peak process RSS. The cases use repeating programmed price paths and shortened indicator windows.
+
+| Strategy | Closed trades | Gross P&L (INR) | Net P&L (INR) | Charges (INR) | Max drawdown (INR) | Result SHA-256 prefix |
+|---|---:|---:|---:|---:|---:|---|
+| Opening range breakout | 240 | −69,120.00 | −70,264.80 | 1,144.80 | 70,264.80 | ccd07e509f6f |
+| VWAP trend following | 240 | −16,560.00 | −17,246.40 | 686.40 | 17,246.40 | b2b543d25918 |
+| Statistical mean reversion | 240 | 20,640.00 | 19,646.40 | 993.60 | 49.68 | e75dc7079d85 |
+
+All three reports reconciled. Repeated integrations on the same sealed fixtures matched result, accounting, execution and analytics fingerprints. The 20 focused cases and all 229 full-suite tests passed. Ruff lint and formatting passed across 165 files, Mypy checked 98 source files, and git diff --check passed. Package version remains 0.5.0.
+
+## Phase 3D.2 swing strategies and passive baselines — pending owner review
+
+Implemented daily EMA trend following, benchmark-relative top-K momentum, an equal-budget buy-and-hold basket and zero-interest cash. The delivery path uses the existing cash, fee, inventory and restricted settlement ledgers. It supports inventory-reserved synthetic carry exits and monotonic post-observation trailing stops. ADR-046 records the shared replay boundary and explicit corporate-action, universe and terminal-mark requirements.
+
+The combined benchmark ran four persisted replays on the same sealed synthetic dataset, with 12 equities, one analytical index and 36 sessions. Each replay processed 6,084 daily and minute observations. All 24,336 replay observations, fixture creation and analytics took 1.196 seconds (20,344 observations/s), with 213.27 MiB peak process RSS. All four analytics reports reconciled. The workload uses programmed prices and shortened indicator windows.
+
+| Strategy | Gross return | Net return | Charges (INR) | Max drawdown | Closed trades | Open episodes | Terminal exposure (INR) | Result SHA-256 prefix |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| EMA trend following | 7.374% | 3.269% | 821.01 | 14.186% | 34 | 2 | 7,116.00 | 5560d06db4b3 |
+| Relative-strength momentum | 3.750% | 1.576% | 434.78 | 0.930% | 18 | 2 | 3,870.00 | bcab0cf16513 |
+| Buy-and-hold | 13.920% | 13.762% | 31.57 | 12.236% | 0 | 12 | 22,022.00 | c3c99706232f |
+| Cash-only | 0.000% | 0.000% | 0.00 | 0.000% | 0 | 0 | 0.00 | 54d3349852e6 |
+
+The 18 focused delivery cases and 20 retained intraday cases passed. Repeated same-snapshot integrations verified deterministic result, accounting, execution and analytics fingerprints. The full offline suite passed all 247 tests. Ruff lint and formatting passed across 171 files, Mypy checked 101 source files, and git diff --check passed. Package version remains 0.5.0. Entry-candle exposure and the synthetic carry convention remain in scope for Phase 3D.3 integrated review. Operational and external data gates remain in force.
+
+## Phase 3D.3A execution correctness and universe provenance — pending owner review
+
+Reviewed all five active plugins through the shared execution path. Fixed managed stop/target ordering when an opening target precedes an inferred intrabar stop, kept a triggered partial stop marketable while cancelling its competing limit, and released outstanding intraday IOC cash on replay termination. Overnight carry, causal trail eligibility, partial sizing and session liquidation remain covered by the focused suite.
+
+The execution report now fingerprints bounded protection statistics and the latest 16 initial intervals. A delayed fixture filled 48 shares at INR 103, recognized them after 90 seconds and reached the first eligible stop candle after 120 seconds. The entry low of INR 98 against a planned INR 100.95 stop was ambiguous. The subsequent fully exposed candle's INR 99 low confirmed the breach. Confirmed and possible per-share excursions were INR 4 and INR 5. Position exposure on the entry candle remains unresolved without finer market evidence.
+
+Authoritative replay now requires a complete fixed as-of universe matched to the dataset's reference snapshot. Future coverage and membership revisions are excluded from the selection digest. Managed synthetic and declared exploratory universes are labelled. Active baseline strategies remain exploratory only.
+
+All 46 focused cases and all 254 full-suite tests passed offline. Ruff lint and formatting passed across 175 files, Mypy checked 103 source files, and git diff --check passed. Package version remains 0.5.0. Operational gates remain in force.
+
+## v0.6.0 — Verified Synthetic Strategy Research Checkpoint
+
+This checkpoint includes the causal feature engine, deterministic regime classifier, five exploratory active strategies and two passive baselines, fingerprinted execution and protection diagnostics, and snapshot-bound as-of universe safeguards.
+
+All seven plugins ran on one sealed synthetic dataset with 49 eligible equities and one analytical index over 54 sessions. Each replay processed 1,012,500 minute and 2,700 daily candles. The seven runs processed 7,106,400 observations cumulatively in 163.70 seconds (43,411 observations/s) with 659.27 MiB peak process RSS on macOS arm64 and Python 3.12.14. Fixture generation took 7.75 seconds, replay and persistence 146.91 seconds, and analytics, integrity checks and report round-trips 9.04 seconds. Replay dominated the measured wall time. Feature-intensive VWAP and mean-reversion replay took 34.36 and 30.97 seconds. Replay retained at most 800 history items and 64 equity preview snapshots per run. The full equity history was streamed to disk. Protection retained at most 16 recent intervals per run.
+
+The comparison uses INR 1,000,000 initial capital, ten warm-up sessions included as flat cash in analytics, 2 bp adverse slippage and common synthetic fee schedules, lot rules and exposure bounds. It preserves intraday square-off and restricted delivery settlement. Every run reconciled and aligned the same 53 daily price-return benchmark intervals. Full implementation, result, accounting, execution and analytics evidence is in the comparison JSON. The original synthetic seal and persisted reports are retained separately from Git. Re-sealing the fixture can change snapshot identities.
+
+| Strategy | Gross return | Net return | Charges (INR) | Max drawdown | Closed/open |
+|---|---:|---:|---:|---:|---:|
+| Opening range breakout | −8.226% | −8.455% | 2,286.42 | 8.455% | 44/0 |
+| VWAP trend following | −2.063% | −2.179% | 1,160.21 | 2.179% | 44/0 |
+| Statistical mean reversion | 2.226% | 2.038% | 1,880.37 | 0.008% | 44/0 |
+| EMA trend following | −2.591% | −3.268% | 6,770.09 | 4.562% | 89/11 |
+| Relative-strength momentum | −1.066% | −1.187% | 1,209.29 | 1.329% | 19/2 |
+| Buy-and-hold | 1.634% | 1.489% | 1,453.08 | 6.816% | 0/47 |
+| Cash-only | 0.000% | 0.000% | 0.00 | 0.000% | 0/0 |
+
+Recognition lag reached 60 seconds. Initial uncovered intervals reached 120 seconds for four active strategies and 180 seconds for VWAP. All 44 VWAP entries closed before the first eligible initial stop on this path. Opening range breakout recorded 44 confirmed uncovered breach candles. The benchmark recorded zero ambiguous breach candles and zero ambiguous execution events. Gap-through stop activations were 44 for opening range breakout, 17 for EMA trend following and two for relative-strength momentum. Paired confirmed and possible excursion measurements, quantities and per-run execution diagnostics are preserved in the comparison. The targeted Phase 3D.3A fixtures continue to cover ambiguous entry extrema and conflicting exit paths independently of this benchmark.
+
+Planned Phase 4 now separates quantitative models, authorized news acquisition, point-in-time sentiment and event features, and combined-model ablations. The owner approved Phase 3D.3B for synthetic research release only. The benchmark demonstrates the implemented replay and accounting behavior under observed OHLC assumptions. Its programmed outcomes and extrapolated risk metrics provide no evidence of real-market alpha. Real-market and operational gates remain in force.
+
+The compact integration repeated all seven strategies on the same 6-instrument, 14-session seal and matched result, accounting, execution and analytics fingerprints. The full suite passed all 255 tests. Ruff lint and formatting passed across 177 files, Mypy checked 103 source files, and git diff --check passed. The v0.6.0 CLI identifies this phase as phase-3d3b-verified-synthetic-strategy-research.
+
+### External readiness after the synthetic strategy checkpoint
+
+The next major priority is Phase 1C.5B and 1C.5C. Obtain written FYERS clarification for unresolved retention and use permissions, authorize a raw historical execution-price source, and identify a separately authorized paper-trading data source. FYERS has explicitly denied paper and virtual trading usage. Provider-adjusted OHLCV retains retrospective adjustment and revision limitations. It cannot supply raw execution or authoritative cash and fee evidence.
+
+Verify exchange calendars and revisions, instrument lifecycle and delistings, corporate actions, and historical constituents. Build point-in-time reference snapshots with source identities and coverage proof. Obtain owner authorization for the bounded real historical ingestion pilot and reconcile its completeness, availability and execution-price eligibility before substantive strategy optimization. Include historical news licensing, archive availability and revision evidence in the external dependency review. Protection latency, unknown intrabar paths and available liquidity remain real-market validation requirements.

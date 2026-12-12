@@ -22,6 +22,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from quantedge.core import QuantEdgeError
+from quantedge.features.output import FeatureView
 from quantedge.market_data import (
     AdjustmentStatus,
     AvailabilitySource,
@@ -325,6 +326,15 @@ class StrategyContext(Protocol):
 
     def get_instrument_metadata(self, instrument_id: str) -> Instrument | None:
         """Return canonical instrument metadata when configured in context."""
+
+
+@runtime_checkable
+class FeatureStrategyContext(StrategyContext, Protocol):
+    """Optional extension for strategies that consume Phase 3A features."""
+
+    @property
+    def feature_view(self) -> FeatureView | None:
+        """Return the read-only feature view for the active decision."""
 
 
 @runtime_checkable

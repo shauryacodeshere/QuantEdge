@@ -275,11 +275,8 @@ def test_fyers_equity_1m_and_index_1d_normalization_and_precision(tmp_path: Path
     assert eq_resp.candles["availability_source"][0] == AvailabilitySource.ESTIMATED_RULE.value
     # Ingestion time must NOT be treated as historical availability time
     assert eq_resp.candles["availability_time"][0] < eq_resp.candles["ingestion_time"][0]
-    assert eq_resp.candles["adjustment_status"][0] == AdjustmentStatus.UNVERIFIED.value
-    assert (
-        "adjustment_status=UNVERIFIED_SPLIT_BONUS_OBSERVED_DIVIDEND_UNVERIFIED"
-        in eq_resp.provenance.notes
-    )
+    assert eq_resp.candles["adjustment_status"][0] == AdjustmentStatus.PROVIDER_ADJUSTED.value
+    assert "adjustment_status=PROVIDER_ADJUSTED" in eq_resp.provenance.notes
     assert eq_resp.provenance.provider_symbol == "NSE:RELIANCE-EQ"
     assert transport.calls[0]["params"]["resolution"] == "1"
 
@@ -695,7 +692,10 @@ def test_fyers_empirical_phase1b2_regressions(tmp_path: Path) -> None:
     assert post_close_resp.candles.height == 3
     assert post_close_resp.validation_report.is_valid is True
     assert post_close_resp.validation_report.is_clean is False
-    assert post_close_resp.validation_report.issue_counts == {"OUTSIDE_SESSION_BOUNDS": 2}
+    assert post_close_resp.validation_report.issue_counts == {
+        "OUTSIDE_SESSION_BOUNDS": 2,
+        "UNRESOLVED_CLOSING_AUCTION": 2,
+    }
 
     # 2. Sub-tick bonus-adjusted 1d decimal values (1358.53) map cleanly to session bounds
     bonus_resp = provider.fetch_historical_candles(
@@ -710,7 +710,7 @@ def test_fyers_empirical_phase1b2_regressions(tmp_path: Path) -> None:
     assert scaled_int64_to_decimal(bonus_resp.candles["open"][0]) == Decimal("1358.53")
     assert bonus_resp.candles["bar_open_time"][0] == datetime(2024, 10, 15, 3, 45, tzinfo=UTC)
     assert bonus_resp.candles["bar_close_time"][0] == datetime(2024, 10, 15, 10, 0, tzinfo=UTC)
-    assert bonus_resp.candles["adjustment_status"][0] == AdjustmentStatus.UNVERIFIED.value
+    assert bonus_resp.candles["adjustment_status"][0] == AdjustmentStatus.PROVIDER_ADJUSTED.value
 
     # 3. HTTP 422 code -50 (>365d Standard 1m cutoff) raises InvalidHistoryRequestError cleanly
     with pytest.raises(InvalidHistoryRequestError, match="http=422, code=-50"):
@@ -723,3 +723,90 @@ def test_fyers_empirical_phase1b2_regressions(tmp_path: Path) -> None:
             )
         )
     assert len(transport.calls) == 3  # no retries on 422
+
+
+def test_phase1c5b1_advertised_history_separates_product_and_instrument_depth():
+    from quantedge.ingestion.fyers_adapter import fyers_advertised_history
+
+    standard = fyers_advertised_history(FyersPlan.STANDARD)
+    assert {item.timeframe: item.rolling_years for item in standard} == {
+        Timeframe.M1: 1,
+        Timeframe.D1: 5,
+    }
+    assert all(item.exchange is None and item.earliest_date is None for item in standard)
+    assert {
+        (item.exchange, item.timeframe): item.earliest_date
+        for item in fyers_advertised_history(FyersPlan.PRIME)
+    } == {
+        (Exchange.NSE, Timeframe.M1): date(2017, 12, 4),
+        (Exchange.NSE, Timeframe.D1): date(1998, 1, 1),
+        (Exchange.BSE, Timeframe.M1): date(2019, 5, 28),
+        (Exchange.BSE, Timeframe.D1): date(2019, 5, 28),
+    }
+
+
+@pytest.mark.parametrize("eligible", [False, True])
+def test_phase1c5b1_cas_requires_dated_and_instrument_evidence(tmp_path, eligible):
+    from datetime import time
+
+    from quantedge.market_data import ExchangeSessionSegment, filter_regular_session_candles
+
+    instrument_id = "NSE:EQ:RELIANCE"
+    opening = datetime(2026, 12, 8, 10, 9, tzinfo=UTC)
+    end = datetime(2026, 12, 8, 10, 10, tzinfo=UTC)
+    entry = TradingDayEntry(
+        trading_date=opening.date(),
+        is_trading_day=True,
+        session=SessionSchedule(),
+        source_document="synthetic dated CAS eligibility bulletin",
+        availability_source="OBSERVED",
+        availability_time_utc=datetime(2026, 12, 8, tzinfo=UTC),
+        closing_auction=ExchangeSessionSegment(open_ist=time(15, 30), close_ist=time(15, 40)),
+        closing_auction_eligible_instruments=(instrument_id,) if eligible else (),
+    )
+    calendar = ExchangeCalendar.from_entries([entry])
+    provider, _, _ = _setup_provider(
+        tmp_path,
+        [
+            HttpResponse(
+                status_code=200,
+                headers={},
+                body_text=json.dumps(
+                    {
+                        "s": "ok",
+                        "candles": [[int(opening.timestamp()), 100, 100, 100, 100, 10]],
+                    }
+                ),
+            ),
+        ],
+        calendar=calendar,
+    )
+    response = provider.fetch_historical_candles(
+        HistoricalCandleRequest(
+            instrument_id=instrument_id,
+            timeframe=Timeframe.M1,
+            start_time_utc=opening,
+            end_time_utc=end,
+        )
+    )
+    flags = response.candles["quality_flags"].to_list()[0]
+    assert ("CLOSING_AUCTION_SESSION" in flags) == eligible
+    assert ("UNRESOLVED_CLOSING_AUCTION" in flags) == (not eligible)
+    assert response.validation_report.quarantined_rows == 1
+    assert filter_regular_session_candles(response.candles, calendar=calendar).is_empty()
+
+
+def test_phase1c5b1_fyers_paper_gate_precedes_provider_access(tmp_path):
+    from quantedge.core.config import AppSettings, ExecutionMode
+    from quantedge.ingestion.jobs import IngestionGovernanceError
+    from quantedge.ingestion.orchestrator import IngestionOrchestrator
+
+    provider, _, _ = _setup_provider(tmp_path, [])
+    with pytest.raises(IngestionGovernanceError, match="paper or virtual trading"):
+        IngestionOrchestrator(
+            settings=AppSettings(execution_mode=ExecutionMode.PAPER),
+            job_store=None,
+            warehouse=None,
+            provider=provider,
+            provider_is_mocked=True,
+        )

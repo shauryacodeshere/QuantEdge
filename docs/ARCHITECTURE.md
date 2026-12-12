@@ -251,12 +251,38 @@ To support NSE cash equities, market indices, futures, and options without futur
 | **FYERS Data Rate Limits** | **Verified in docs (2026-12-09)** | Docs: Standard `5/s, 50/m, 5,000/d`; Prime `10/s, 500/m, 500,000/d`; `100d` intraday & `366d` daily request span. Empirical 24-attempt probe succeeded under conservative `4/s, 40/m, 4,000/d`; ceiling boundaries intentionally not stress-tested. |
 | **FYERS Timestamp & Session Semantics** | **Empirically verified (Phase 1B.2)** | `1m` uses **bar-open UTC** (`09:15 IST = 03:45 UTC`); `1d` uses **`00:00:00 UTC`** (mapped by adapter to `ExchangeCalendar` / NSE `09:15–15:30 IST`). Recent Dec 2026 `1m` responses emit 10 post-close bars/day (`15:30–15:39 IST`, quarantined as `OUTSIDE_SESSION_BOUNDS`). |
 | **Historical Intraday & Daily Depth** | **Partially verified (6 symbols)** | Standard plan `1m` capped at ~`365` days (`200 OK` at `364d`, `HTTP 422 / -50` at `366d`); `1d` returned `3+` years (`2023-11-09..12-08`). Full-universe depth and Prime `1m` depth remain unverified. |
-| **Corporate Actions & Raw vs Adjusted** | **Partially verified (Split/Bonus only)** | Confirmed retroactive `1:1` bonus adjustment (`RELIANCE` `2024-10-28`, `HDFCBANK` `2025-08-26`, rounded to `0.01` INR); **cash-dividend adjustment remains unverified** (`AdjustmentStatus.UNVERIFIED` retained) and raw unadjusted prices are unavailable from FYERS. |
+| **Corporate Actions & Raw vs Adjusted** | **Provider-confirmed, method unresolved** | FYERS equity history adjusts prices for split, bonus and dividend actions and adjusts volume. The API supplies no original raw equity history. ADR-040 records the research and execution price boundary. |
 | **NSE Exchange Calendars & Special Sessions** | **Unresolved external source (Assumed schedule fallback)** | Holiday skip (`2025-08-27`) and low-volume Diwali session (`2024-11-01`) observed; authoritative NSE holiday/special-session feed needed in Phase 1C. |
 | **Historical Specs, Constituents & Delistings** | **Unresolved external source** | Probe covered 6 active Nifty 50 symbols only; survivorship-free Nifty 50/500 membership, historical specs, and delisted tickers must be sourced in Phase 1C. |
-| **Licensing, Retention & Cloud Auth** | **Pending owner legal/ops review** | Confirm FYERS historical storage/retention rights after subscription expiry and daily 2FA workflow for future cloud deployment. |
+| **Licensing, Retention & Cloud Auth** | **Partially confirmed in writing** | Individual local storage and offline personal research are permitted. Paper and virtual trading are prohibited. VPS storage and post-subscription retention await confirmation. |
 
 
 The Phase 2C audit adds a chunked Parquet writer in `portfolio/equity_history.py`. Replay owns the writer lifetime, and the run store exports the complete artifact before closing the accountant on persisted runs. File and logical checksums and the total row count protect reloads. ADR-037 defines the fill transaction boundary, settlement evidence and the intraday close policy.
 
 Phase 2D runs after replay completion. Its CLI passes a warehouse root and run ID to the evaluator. Metric calculations consume accounting and execution records, and the report store publishes a separate versioned artifact. ADR-038 and the research methodology document the boundaries and formulas.
+
+### Phase 3A causal feature boundary
+
+`features` accepts immutable, availability-ordered candle batches through a structural interface backed by existing market-data contracts. Replay can opt in through `BacktestConfig.features`. It resolves the session revision at the effective decision cutoff and publishes a read-only `FeatureView` before the normal warm-up or strategy callback. Existing strategies can continue to use `StrategyContext`. Feature-aware strategies can use the optional `FeatureStrategyContext`. Batch historical evaluation and replay share the bounded rolling kernel. Researchers may export caller-sized batches as Polars frames for Parquet. Execution, risk and portfolio state remain outside the feature package.
+
+### Phase 3B.2 advanced state and alignment
+
+The existing engine owns advanced state alongside rolling and recursive nodes. Contiguous calculations reuse stream validation, true range and the Wilder smoother. Two-phase evaluation within each close group publishes completed local features before resolving explicit cross-timeframe and cross-instrument dependencies. Histories retain a configured maximum per dependency. Correlation and beta reuse paired windows. Same-slot baselines retain a fixed depth per intraday slot. VWAP keeps cumulative totals and prefix validity. The historical batch iterator and replay publish the same decision-scoped values.
+
+### Phase 3C deterministic market regimes
+
+A read-only classifier consumes registered feature outputs after the existing stream validates the candle and decides continuity. Scope, instrument, timeframe and adjustment basis identify the evidence. Each classifier keeps three finite transition states and a bounded volatility reference. The existing backward-alignment freshness rule applies to each source clock. Regime views require a native observation at the decision, so independently sampled benchmark or higher-timeframe regimes do not advance on an asset tick. Replay and the offline compute_views iterator publish the same immutable FeatureView under the existing strategy context.
+
+### Phase 3D.1 intraday research strategy boundary
+
+The three plugins emit analytical TradingSignals. The managed replay adapter submits intents through existing portfolio admission and OHLC execution facilities. IOC entries are cancelled before expired deadlines. After accounting recognizes a fill, the adapter installs the stop and optional target for the actual inventory. It observes existing terminal and partially filled order states before replacing protection. A timed, strategy or session liquidation uses an exclusive ordinary market order. No replay adapter or mutable ledger handle is available to strategy code.
+
+### Phase 3D.2 delivery strategy integrations
+
+Delivery plugins consume daily features, observed session clocks and a read-only decision view. The replay adapter uses the same portfolio sizing and order reservation path as intraday strategies, with shared inventory-owned order management helpers. The simulator carries scoped delivery exit orders over session boundaries. Existing intraday square-off continues to filter for intraday positions. Corporate-action and settlement evidence are validated before trading. The two passive controls use the existing analytics pipeline and comparable replay window.
+
+### Planned news and event intelligence boundary
+
+Authorized provider adapters will admit licensed news and official filings or announcements to governed storage. A provider-independent normalization layer will retain source identity, document hashes, observed availability and revision history subject to retention rights. Derived research components will resolve dated entity links, identify duplicate coverage and classify stock, sector and macro events. Extraction and scoring will publish immutable results and provenance, with rule-based methods, FinBERT and LLM-based extraction eligible for evaluation.
+
+The point-in-time feature layer will join events using their observed availability and latest eligible revision. It will expose coverage and quality alongside signals so uncovered intervals remain distinct from measured neutral sentiment. Experiment artifacts will bind market and news snapshots, dated reference mappings, extraction and feature versions, and decay configuration. Quantitative-only and sentiment-enhanced variants will share the same replay and analytical contracts. Independent risk will evaluate observable event restrictions without granting the event pipeline or model an order route or authority to alter risk limits.

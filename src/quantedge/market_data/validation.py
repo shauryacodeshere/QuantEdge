@@ -640,6 +640,14 @@ def _evaluate_row_masks(
 
     issues: list[ValidationIssue] = []
     reject_mask = pl.Series("_reject", [False] * n, dtype=pl.Boolean)
+    rule_specs.append(
+        (
+            "UNRESOLVED_CLOSING_AUCTION",
+            ValidationSeverity.QUARANTINE,
+            pl.col("quality_flags").list.contains(DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value),
+            "Closing auction candidate lacks verified date and instrument evidence.",
+        )
+    )
     quarantine_mask = pl.Series("_quarantine", [False] * n, dtype=pl.Boolean)
 
     eval_cols = [expr.fill_null(False).alias(cat) for cat, _, expr, _ in rule_specs]

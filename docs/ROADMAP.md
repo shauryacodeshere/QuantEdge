@@ -22,6 +22,7 @@ Each phase ends with explicit verification gates. No phase advances into live tr
   - *1C.4 *(Complete — Synthetic Fixtures Only)*:* Data quality, coverage reconciliation & research readiness (`quality` package, `SuspensionPolicy.EXCLUDE` splitting, point-in-time revision lookup fixes, expected-coverage & bounded DuckDB reconciler, evidence-based `MissingIntervalDiagnostic` + 5-tier `ResearchReadinessAssessment`, SHA-256 `QualityReportStore`, prioritized acquisition roadmap, 1M-row reconciliation benchmark, and offline `quality-*` CLI commands).
   - *1C.5A *(Complete — Synthetic & Mocked Fixtures Only)*:* Bounded-memory Silver Parquet compaction into lineage-linked immutable destination snapshots with DuckDB logical equivalence verification, offline `warehouse-compact-*` & `pilot-*` CLI workflows, 8-item FYERS written governance checklist, configuration-driven 20-day pilot spec (`configs/pilot_fyers_standard.toml`), mocked 20-session end-to-end rehearsal (`rehearse_controlled_pilot`), and ~1M-row compaction benchmark (`scripts/benchmark_compaction.py`).
   - *1C.5B *(Open — Pending Owner Approval & Written FYERS Clarifications)*:* Authoritative external NSE calendar (`2021–2025` circulars + amendments/special sessions), corporate-action/constituent/delisting archive acquisition, written FYERS licensing & retention sign-off, and gated bounded 20-day pilot execution.
+    - **1C.5B.1 complete** — Scoped FYERS written findings, historical capability metadata, provider-adjusted OHLCV, and evidence-based CAS classification. External reference acquisition and real pilot approval remain pending.
   - *1C.5C *(Open — Pending 1C.5B)*:* Post-pilot reconciliation, full multi-symbol historical buildout under verified licenses, and readiness promotion.
 
 ## Phase 2: Event-Driven Backtesting, Portfolio Accounting & Baseline Strategies
@@ -32,13 +33,25 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 - **Phase 2E (complete at v0.5.0)** — Owner-approved synthetic research verification, including causal session closes, replay evidence integrity, open-episode attribution and delayed-bar ordering.
 
 ## Phase 3: Quantitative Research & Statistical Validation Framework
+- **Phase 3A (implemented, pending owner review)** — Point-in-time feature contracts, bounded causal rolling computation, replay consumption, output schema and provenance.
 - Implement `research` workflow orchestration: chronological splits, expanding/rolling walk-forward validation, purging/embargo, parameter perturbation sweeps, Monte Carlo bootstrap, and `ExperimentMetadata` tracking.
 - Enforce untouched holdout governance and Deflated Sharpe / multiple-testing diagnostics.
 - Revisit **FYERS Automate** (`docs/RESEARCH_METHODOLOGY.md`) as a non-authoritative idea reference for intraday/cross-sectional cash-equity strategies (ORP, gap patterns, cross-sectional momentum, Nifty 500 top-gainers, MFI/ROC/ATR/MACD/regression), validating every candidate strictly out-of-sample after NSE costs.
 
-## Phase 4: Statistical, ML & Market Regime Models
-- Implement `models`: market regime classifiers (volatility/trend regimes), trade probability estimation, and post-cost expectancy models.
-- Strictly enforce chronological purging/embargo and calibration checks before integrating model outputs into `strategies`, incorporating regime/volatility filter insights evaluated from FYERS Automate references.
+- **Phase 3D.3B (owner-approved synthetic research checkpoint, v0.6.0)** — Verified seven-strategy replay, analytics and execution diagnostics on a common synthetic snapshot.
+
+## Next priority: Real-data permissions, reference evidence and controlled pilot
+
+- Close Phase 1C.5B and 1C.5C before substantive strategy optimization. Obtain the remaining written FYERS usage and retention clarifications. Identify an authorized raw historical execution-price source and a separately authorized paper-trading data source. Keep provider-adjusted OHLCV limited to research purposes supported by its adjustment and revision evidence.
+- Acquire verified exchange calendars and amendments, instrument lifecycle histories, corporate actions and historical constituents. Bind them to point-in-time reference snapshots and validate completeness, availability and licensing. Run the bounded real-data pilot only after its existing owner and operational gates, then reconcile coverage, causal availability and replay eligibility.
+- Investigate licensed historical and real-time news, official announcements and revision coverage alongside the market-data dependency review. Record rights and archive limitations before any acquisition. Resolve whether available execution evidence can substantiate protection latency, gaps, intrabar ordering and fill assumptions.
+
+## Phase 4: Quantitative Models and News and Event Intelligence
+
+- **4A Quantitative models.** Establish a quantitative-only baseline for regime, post-cost expectancy and calibrated probability models. Require chronological evaluation, purging and embargo where applicable, and untouched holdout governance after real-data prerequisites pass.
+- **4B News and event acquisition.** Validate source rights, historical availability, real-time coverage, retention and content redistribution for financial news, official exchange filings and corporate announcements. Only authorized sources advance to provider-independent acquisition and revision tracking.
+- **4C Point-in-time sentiment and event features.** Resolve securities, issuers, sectors and macro entities as of the event, deduplicate source and revision records, classify events and evaluate extraction methods. FinBERT and LLM-based extraction are candidates. Preserve score provenance, coverage and missingness.
+- **4D Combined models and ablations.** Compare quantitative-only and sentiment-enhanced models on identical eligible samples, costs and holdouts. Test incremental value, calibration and data-dependency failure paths. Independent risk controls own event-driven exposure restrictions.
 
 ## Phase 5: Independent Risk Management & Operational Safety
 - Harden `risk` as an independent pre-trade and portfolio gatekeeper: daily loss limits, drawdown circuit breakers, liquidity/spread checks, duplicate-order guards, stale-data rejection, and persistent emergency kill switch.
@@ -46,7 +59,7 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 
 ## Phase 6: Paper Trading, Broker Adapter & Monitoring
 - Implement `execution` OMS (order state machine, idempotency, reconciliation) with a live-feed `paper` simulator.
-- Implement broker adapter port (candidate: FYERS) for read-only market streaming and paper/reconciliation validation.
+- Require a separately authorized paper-trading data source and validate rights before adapter selection. FYERS has explicitly denied paper and virtual trading use.
 - Implement `monitoring` alerts, feed-staleness detection, and automated daily reporting.
 
 ## Phase 7: Derivatives Data, Options/Futures Research & Portfolio Greeks

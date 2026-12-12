@@ -365,7 +365,7 @@ def test_compaction_and_pilot_offline_cli_and_rehearsal_e2e(
     # 2. Offline CLI: pilot-governance-checklist, pilot-plan (both blocked real & preview synthetic)
     assert cli_main(["pilot-governance-checklist"]) == 0
     gov_out = json.loads(capsys.readouterr().out)
-    assert len(gov_out["checklist"]) == 8
+    assert len(gov_out["checklist"]) == 14
     assert gov_out["default_storage_governance"]["fyers_licensing_verified"] is False
 
     assert (

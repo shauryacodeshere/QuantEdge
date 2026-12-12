@@ -141,6 +141,7 @@ class TimeInForce(StrEnum):
 
     DAY = "DAY"
     IOC = "IOC"
+    GTC = "GTC"
 
 
 class ExecutionAtomicity(StrEnum):

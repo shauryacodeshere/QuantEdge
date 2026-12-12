@@ -72,6 +72,7 @@ class SessionClassification(StrEnum):
 
     REGULAR_SESSION = "REGULAR_SESSION"
     SPECIAL_SESSION = "SPECIAL_SESSION"
+    CLOSING_AUCTION = "CLOSING_AUCTION"
     POST_CLOSE = "POST_CLOSE"
     UNKNOWN_SESSION = "UNKNOWN_SESSION"
 
@@ -201,6 +202,12 @@ class TradingDayEntry(BaseModel):
     trading_date: date
     is_trading_day: bool
     session: SessionSchedule | None = Field(default=None)
+    closing_auction: ExchangeSessionSegment | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    closing_auction_eligible_instruments: tuple[str, ...] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
     note: str = Field(default="")
     day_status: CalendarDayStatus | None = Field(default=None)
     source_id: str = Field(default="synthetic_fixture", min_length=1)
@@ -240,6 +247,17 @@ class TradingDayEntry(BaseModel):
             raise ValueError(
                 "availability_time_utc must be None when availability_source is UNKNOWN."
             )
+
+        if self.closing_auction is not None and (
+            self.session is None
+            or self.closing_auction.open_ist < self.session.local_close
+            or not self.source_document
+            or self.availability_source != "OBSERVED"
+            or self.availability_time_utc is None
+        ):
+            raise ValueError("Closing auction requires observed, documented post-session evidence.")
+        if self.closing_auction is None and self.closing_auction_eligible_instruments:
+            raise ValueError("Closing auction eligibility requires a session window.")
 
         inferred_status = self.day_status
         if inferred_status is None:
@@ -415,6 +433,7 @@ class ExchangeCalendar:
         bar_close_utc: datetime,
         *,
         post_close_grace_minutes: int = 15,
+        instrument_id: str | None = None,
     ) -> SessionClassification:
         """Classify a UTC bar interval against verified exchange session rules."""
         if bar_open_utc.tzinfo is None or bar_close_utc.tzinfo is None:
@@ -431,6 +450,13 @@ class ExchangeCalendar:
                 if entry.session.session_type == SessionType.REGULAR:
                     return SessionClassification.REGULAR_SESSION
                 return SessionClassification.SPECIAL_SESSION
+
+        if entry.closing_auction and instrument_id in entry.closing_auction_eligible_instruments:
+            auction_open, auction_close = entry.closing_auction.bounds_utc(
+                trading_date, entry.session.timezone
+            )
+            if auction_open <= open_utc < close_utc <= auction_close:
+                return SessionClassification.CLOSING_AUCTION
 
         _, outer_close_utc = entry.session.bounds_utc(trading_date)
         post_close_limit = outer_close_utc + timedelta(minutes=post_close_grace_minutes)

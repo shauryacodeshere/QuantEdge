@@ -244,7 +244,10 @@ def test_fyers_daily_fallback_strictly_gated_and_post_close_flagged(tmp_path: Pa
     )
     assert m1_resp.candles.height == 2
     assert DataQualityFlag.POST_CLOSE_SESSION.value in m1_resp.candles["quality_flags"][1]
-    assert m1_resp.validation_report.issue_counts == {"OUTSIDE_SESSION_BOUNDS": 1}
+    assert m1_resp.validation_report.issue_counts == {
+        "OUTSIDE_SESSION_BOUNDS": 1,
+        "UNRESOLVED_CLOSING_AUCTION": 1,
+    }
 
 
 @pytest.mark.integration

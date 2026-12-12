@@ -439,7 +439,7 @@ def test_orchestrator_end_to_end_clean_nodata_partial_and_governance_blocks(
             dataset_id="nse_synth",
             dataset_version="v1",
             timeframe=Timeframe.M1,
-            adjustment_status=AdjustmentStatus.UNVERIFIED,
+            adjustment_status=AdjustmentStatus.PROVIDER_ADJUSTED,
         )
     )
     assert q_res.candles.height == 1
@@ -533,7 +533,7 @@ def test_orchestrator_auth_block_resume_and_crash_after_silver_commit(tmp_path: 
             dataset_id="nse_crash",
             dataset_version="v1",
             timeframe=Timeframe.M1,
-            adjustment_status=AdjustmentStatus.UNVERIFIED,
+            adjustment_status=AdjustmentStatus.PROVIDER_ADJUSTED,
         )
     )
     assert q.candles.height == 1
@@ -624,7 +624,7 @@ def test_orchestrator_interrupted_multipart_publish_and_warehouse_conflict(
                 dataset_id="nse_multi",
                 dataset_version="v1",
                 timeframe=Timeframe.M1,
-                adjustment_status=AdjustmentStatus.UNVERIFIED,
+                adjustment_status=AdjustmentStatus.PROVIDER_ADJUSTED,
             )
         )
     assert wh.catalog.list_manifests(dataset_id="nse_multi", dataset_version="v1") != []
@@ -641,7 +641,7 @@ def test_orchestrator_interrupted_multipart_publish_and_warehouse_conflict(
             dataset_id="nse_multi",
             dataset_version="v1",
             timeframe=Timeframe.M1,
-            adjustment_status=AdjustmentStatus.UNVERIFIED,
+            adjustment_status=AdjustmentStatus.PROVIDER_ADJUSTED,
         )
     )
     assert q.candles.height == 2
@@ -1074,7 +1074,7 @@ def test_audit_partial_quarantine_crash_recovery_fencing_attempt_budget_and_bron
                 dataset_id="nse_stale",
                 dataset_version="v1",
                 timeframe=Timeframe.M1,
-                adjustment_status=AdjustmentStatus.UNVERIFIED,
+                adjustment_status=AdjustmentStatus.PROVIDER_ADJUSTED,
             )
         ).candles.height
         == 0

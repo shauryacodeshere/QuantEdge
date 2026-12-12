@@ -945,17 +945,41 @@ class PortfolioAccountant:
         reference_price: Decimal,
         trading_date: date,
         product_type: ProductType | None = None,
+        stop_distance: Decimal | None = None,
+        pending_buy_notional: Decimal = Decimal("0"),
+        entry_cash_budget: Decimal | None = None,
     ) -> int:
         """Compute lot-aligned order quantity using configured `PositionSizingPolicy`."""
         if side == OrderSide.SELL:
             return self._positions.available_sell_for(instrument.instrument_id)
 
+        if not reference_price.is_finite() or reference_price <= 0:
+            return 0
+        if stop_distance is not None and (
+            self._sizing_policy.method != SizingMethod.STOP_DISTANCE_RISK
+            or not stop_distance.is_finite()
+            or stop_distance <= 0
+            or stop_distance >= reference_price
+            or not pending_buy_notional.is_finite()
+            or pending_buy_notional < 0
+        ):
+            return 0
+        if entry_cash_budget is not None and (
+            not entry_cash_budget.is_finite()
+            or entry_cash_budget <= 0
+            or stop_distance is not None
+            or not pending_buy_notional.is_finite()
+            or pending_buy_notional < 0
+        ):
+            return 0
         spec = instrument.specification_on(trading_date)
         lot = spec.lot_size
         prod = product_type or self._policy.default_product_type
         method = self._sizing_policy.method
 
-        if method == SizingMethod.FIXED_QUANTITY:
+        if entry_cash_budget is not None:
+            desired = int(entry_cash_budget / reference_price) // lot * lot
+        elif method == SizingMethod.FIXED_QUANTITY:
             desired = self._sizing_policy.fixed_quantity
         elif method == SizingMethod.FIXED_NOTIONAL:
             raw_shares = int(
@@ -965,7 +989,9 @@ class PortfolioAccountant:
             )
             desired = (raw_shares // lot) * lot
         elif method == SizingMethod.STOP_DISTANCE_RISK:
-            risk_per_share = reference_price * self._sizing_policy.stop_distance_pct
+            risk_per_share = (
+                stop_distance or reference_price * self._sizing_policy.stop_distance_pct
+            )
             if risk_per_share <= Decimal("0"):
                 return 0
             raw_shares = int(
@@ -996,12 +1022,27 @@ class PortfolioAccountant:
             cap_shares = int((rem_cap / reference_price).to_integral_value(rounding=ROUND_FLOOR))
             desired = min(desired, (cap_shares // lot) * lot)
 
+        gross_cap = self._sizing_policy.max_gross_exposure_pct
+        if stop_distance is not None or entry_cash_budget is not None:
+            if equity_val is None or self._latest_snapshot.gross_exposure is None:
+                return 0
+            if gross_cap is not None:
+                headroom = max(
+                    Decimal("0"),
+                    equity_val * gross_cap
+                    - self._latest_snapshot.gross_exposure
+                    - pending_buy_notional,
+                )
+                desired = min(desired, int(headroom / reference_price) // lot * lot)
         if desired <= 0:
             return 0
 
         # Binary-search largest lot-aligned qty passing cash reservation check.
         max_lots = desired // lot
         lo, hi, best = 0, max_lots, 0
+        cash_limit = self._cash.available_cash
+        if entry_cash_budget is not None:
+            cash_limit = min(cash_limit, entry_cash_budget)
         while lo <= hi:
             mid = (lo + hi) // 2
             q = mid * lot
@@ -1017,7 +1058,7 @@ class PortfolioAccountant:
                 trading_date=trading_date,
                 product_type=prod,
             )
-            if needed <= self._cash.available_cash:
+            if needed <= cash_limit:
                 best = q
                 lo = mid + 1
             else:
@@ -1042,6 +1083,9 @@ class PortfolioAccountant:
         stop_price: Decimal | None = None,
         time_in_force: TimeInForce = TimeInForce.DAY,
         product_type: ProductType | None = None,
+        stop_distance: Decimal | None = None,
+        pending_buy_notional: Decimal = Decimal("0"),
+        entry_cash_budget: Decimal | None = None,
     ) -> OrderIntent | None:
         """Size and validate a causal `OrderIntent` without exceeding cash or inventory."""
         trading_date = processing_time_utc.astimezone(IST).date()
@@ -1059,6 +1103,9 @@ class PortfolioAccountant:
             reference_price=reference_price,
             trading_date=trading_date,
             product_type=prod,
+            stop_distance=stop_distance,
+            pending_buy_notional=pending_buy_notional,
+            entry_cash_budget=entry_cash_budget,
         )
         if qty <= 0:
             self._orders_rejected_admission += 1

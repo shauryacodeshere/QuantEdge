@@ -15,6 +15,7 @@ from quantedge.backtesting.execution_sim import (
     SimulationExecutionPolicy,
 )
 from quantedge.backtesting.orders import ExecutionReport
+from quantedge.features.contracts import FeatureConfig, FeatureManifest
 from quantedge.market_data import IST, AdjustmentStatus, Timeframe
 from quantedge.portfolio import (
     AccountingPolicy,
@@ -224,6 +225,37 @@ class BacktestSimulationPolicy(BaseModel):
     execution_timing: ExecutionTimingPolicy = Field(default_factory=ExecutionTimingPolicy)
 
 
+class IndexUniverseSelection(BaseModel):
+    """Freeze a complete index universe as it was known at replay start."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    index_id: str = Field(min_length=1)
+    reference_snapshot_id: str = Field(min_length=16, max_length=64)
+    known_as_of_utc: datetime
+    max_age_seconds: int = Field(default=604_800, ge=0, le=7_776_000)
+
+    @field_validator("known_as_of_utc")
+    @classmethod
+    def _as_of_utc(cls, value: datetime) -> datetime:
+        return _require_utc(value, "known_as_of_utc")
+
+
+class UniverseProvenance(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    kind: Literal["reference_as_of", "synthetic_exploratory", "declared_exploratory"]
+    instrument_ids: tuple[str, ...]
+    effective_date: date
+    index_id: str | None = None
+    known_as_of_utc: datetime | None = None
+    reference_snapshot_id: str | None = None
+    reference_content_sha256: str | None = None
+    selection_sha256: str | None = None
+
+
 class BacktestConfig(BaseModel):
     """Validated configuration governing a deterministic historical replay run."""
 
@@ -254,6 +286,10 @@ class BacktestConfig(BaseModel):
     sizing_policy: PositionSizingPolicy | None = Field(default=None)
     fee_schedules: tuple[EffectiveFeeSchedule, ...] = Field(default=())
     collect_signals: bool = Field(default=True)
+    universe_selection: IndexUniverseSelection | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    features: FeatureConfig | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("dataset_id", "dataset_version")
     @classmethod
@@ -478,6 +514,10 @@ class ReproducibilityManifest(BaseModel):
     seed: int | None = Field(default=None)
     code_revision: str | None = Field(default=None)
     source_identity: SourceIdentityRecord | None = Field(default=None)
+    feature_manifest: FeatureManifest | None = Field(default=None, exclude_if=lambda v: v is None)
+    universe_provenance: UniverseProvenance | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class BacktestRunIdentity(BaseModel):

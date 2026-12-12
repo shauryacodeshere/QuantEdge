@@ -188,6 +188,7 @@ def _scan_silver_intervals(
                         list_contains(sv.quality_flags, ?)
                         OR list_contains(sv.quality_flags, ?)
                         OR list_contains(sv.quality_flags, ?)
+                        OR list_contains(sv.quality_flags, ?)
                     ) AS has_disallowed_flag
                 FROM silver sv
                 LEFT JOIN expected_segs seg
@@ -236,6 +237,7 @@ def _scan_silver_intervals(
                 end_us,
                 DataQualityFlag.POST_CLOSE_SESSION.value,
                 DataQualityFlag.UNKNOWN_SESSION_BAR.value,
+                DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value,
                 DataQualityFlag.UNVERIFIED_CALENDAR_DATE.value,
                 DataQualityFlag.DUPLICATE_IDENTICAL_RESOLVED.value,
             ],
@@ -330,6 +332,7 @@ def _scan_discrepancy_intervals(
                       AND NOT list_contains(quality_flags, ?)
                       AND NOT list_contains(quality_flags, ?)
                       AND NOT list_contains(quality_flags, ?)
+                      AND NOT list_contains(quality_flags, ?)
                 )
                 SELECT eb.*
                 FROM expected_buckets eb
@@ -346,6 +349,7 @@ def _scan_discrepancy_intervals(
                     end_us,
                     DataQualityFlag.POST_CLOSE_SESSION.value,
                     DataQualityFlag.UNKNOWN_SESSION_BAR.value,
+                    DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value,
                     DataQualityFlag.UNVERIFIED_CALENDAR_DATE.value,
                 ],
             )

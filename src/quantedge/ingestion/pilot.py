@@ -46,6 +46,12 @@ from quantedge.market_data import (
     Timeframe,
 )
 from quantedge.reference_data import SourceGovernanceRecord, VerificationStatus
+from quantedge.reference_data.contracts import ProviderFindingStatus, ProviderGovernanceFinding
+from quantedge.reference_data.governance import (
+    FYERS_WRITTEN_DATE,
+    FYERS_WRITTEN_REFERENCE,
+    fyers_confirmed_governance,
+)
 
 _SAFE_NAME_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -62,6 +68,12 @@ def _validate_pilot_token(value: str, *, field_name: str) -> str:
 class FyersGovernancePermissionKey(StrEnum):
     """Granular FYERS licensing and semantic confirmation items (Phase 1C.5A Section 7)."""
 
+    PAPER_OR_VIRTUAL_TRADING = "PAPER_OR_VIRTUAL_TRADING"
+    SEPARATE_ACTIVATION_REQUIRED = "SEPARATE_ACTIVATION_REQUIRED"
+    EQUITY_PRICE_ADJUSTMENT = "EQUITY_PRICE_ADJUSTMENT"
+    RETROSPECTIVE_REVISIONS = "RETROSPECTIVE_REVISIONS"
+    REALTIME_PAPER_RESTRICTION_SCOPE = "REALTIME_PAPER_RESTRICTION_SCOPE"
+    CROSS_BROKER_SIGNALS = "CROSS_BROKER_SIGNALS"
     LOCAL_HISTORICAL_STORAGE = "LOCAL_HISTORICAL_STORAGE"
     RETENTION_POST_SUBSCRIPTION_EXPIRY = "RETENTION_POST_SUBSCRIPTION_EXPIRY"
     PERSONAL_BACKTESTING_AND_ML = "PERSONAL_BACKTESTING_AND_ML"
@@ -80,6 +92,8 @@ class FyersGovernanceChecklistItem(BaseModel):
     permission_key: FyersGovernancePermissionKey
     question_for_fyers: str = Field(min_length=1)
     verified: bool = Field(default=False)
+    finding_status: ProviderFindingStatus | None = None
+    written_response_date: date | None = None
     answer_summary: str = Field(default="PENDING_WRITTEN_RESPONSE")
     written_reference_id: str | None = Field(default=None)
     verified_at_utc: datetime | None = Field(default=None)
@@ -97,16 +111,16 @@ class FyersGovernanceChecklistItem(BaseModel):
                 f"{self.permission_key.value} cannot be marked verified=True without a "
                 "non-empty written_reference_id."
             )
-        if self.verified and self.verified_at_utc is None:
+        if self.verified and self.verified_at_utc is None and self.written_response_date is None:
             raise ValueError(
-                f"{self.permission_key.value} requires verified_at_utc when verified=True."
+                f"{self.permission_key.value} requires a dated written response when verified=True."
             )
         return self
 
 
 def fyers_approval_mapping_checklist() -> tuple[FyersGovernanceChecklistItem, ...]:
-    """Return the canonical Phase 1C.5A FYERS written-response checklist (all unverified)."""
-    return (
+    """Return the written findings alongside the existing operational checklist."""
+    templates = (
         FyersGovernanceChecklistItem(
             permission_key=FyersGovernancePermissionKey.LOCAL_HISTORICAL_STORAGE,
             question_for_fyers=(
@@ -223,6 +237,30 @@ def fyers_approval_mapping_checklist() -> tuple[FyersGovernanceChecklistItem, ..
         ),
     )
 
+    by_key = {item.permission_key: item for item in templates}
+    results = []
+    for finding in fyers_confirmed_governance().provider_findings:
+        key = FyersGovernancePermissionKey(finding.topic)
+        template = by_key.get(key)
+        results.append(
+            FyersGovernanceChecklistItem(
+                permission_key=key,
+                question_for_fyers=template.question_for_fyers if template else finding.topic,
+                verified=finding.status != ProviderFindingStatus.UNRESOLVED,
+                finding_status=finding.status,
+                answer_summary=finding.summary,
+                written_reference_id=FYERS_WRITTEN_REFERENCE,
+                written_response_date=FYERS_WRITTEN_DATE,
+                maps_to_storage_governance_fields=(),
+                maps_to_reference_governance_fields=template.maps_to_reference_governance_fields
+                if template
+                else (),
+                maps_to_readiness_effect="Scoped evidence. Operational approval is separate.",
+                pilot_blocking_if_false=template.pilot_blocking_if_false if template else False,
+            )
+        )
+    return tuple(results)
+
 
 def map_fyers_checklist_to_source_governance(
     items: Sequence[FyersGovernanceChecklistItem],
@@ -232,7 +270,11 @@ def map_fyers_checklist_to_source_governance(
 
     def _is_ok(key: FyersGovernancePermissionKey) -> bool:
         item = by_key.get(key)
-        return item is not None and item.verified
+        return (
+            item is not None
+            and item.verified
+            and item.finding_status != ProviderFindingStatus.DENIED
+        )
 
     local_ok = _is_ok(FyersGovernancePermissionKey.LOCAL_HISTORICAL_STORAGE)
     retention_ok = _is_ok(FyersGovernancePermissionKey.RETENTION_POST_SUBSCRIPTION_EXPIRY)
@@ -254,10 +296,25 @@ def map_fyers_checklist_to_source_governance(
         default=None,
     )
     return SourceGovernanceRecord(
+        schema_version="1.1.0" if any(i.finding_status for i in items) else "1.0.0",
+        provider_findings=tuple(
+            ProviderGovernanceFinding(
+                topic=i.permission_key.value, status=i.finding_status, summary=i.answer_summary
+            )
+            for i in items
+            if i.finding_status is not None
+        ),
+        written_response_date=max(
+            (i.written_response_date for i in items if i.written_response_date), default=None
+        ),
         source_id="fyers",
         source_name="FYERS API v3",
         verification_status=(
-            VerificationStatus.VERIFIED if licensing_verified else VerificationStatus.UNVERIFIED
+            VerificationStatus.VERIFIED
+            if licensing_verified and latest_verified_at
+            else (
+                VerificationStatus.PARTIALLY_VERIFIED if all_refs else VerificationStatus.UNVERIFIED
+            )
         ),
         historical_retrieval_approved=local_ok and retention_ok,
         local_storage_approved=local_ok,
@@ -463,7 +520,11 @@ def evaluate_pilot_preflight(
 
     checklist = tuple(governance_checklist or fyers_approval_mapping_checklist())
     gov_verified_cnt = sum(1 for item in checklist if item.verified)
-    pilot_gov_ok = all(item.verified for item in checklist if item.pilot_blocking_if_false)
+    pilot_gov_ok = all(
+        item.verified and item.finding_status != ProviderFindingStatus.DENIED
+        for item in checklist
+        if item.pilot_blocking_if_false
+    )
 
     reasons: list[str] = []
 
@@ -517,7 +578,8 @@ def evaluate_pilot_preflight(
         unverified = [
             i.permission_key.value
             for i in checklist
-            if i.pilot_blocking_if_false and not i.verified
+            if i.pilot_blocking_if_false
+            and (not i.verified or i.finding_status == ProviderFindingStatus.DENIED)
         ]
         reasons.append(f"Pending written FYERS governance approvals: {unverified}")
 

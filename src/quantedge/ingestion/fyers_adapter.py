@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from zoneinfo import ZoneInfo
@@ -11,6 +11,7 @@ import polars as pl
 
 from quantedge.core.config import FyersPlan
 from quantedge.ingestion.contracts import (
+    AdvertisedHistoryCoverage,
     AuthenticationState,
     HistoricalCandleRequest,
     HistoricalCandleResponse,
@@ -33,6 +34,7 @@ from quantedge.market_data import (
     AdjustmentStatus,
     AvailabilitySource,
     DataQualityFlag,
+    Exchange,
     ExchangeCalendar,
     InstrumentRegistry,
     InstrumentType,
@@ -45,6 +47,8 @@ from quantedge.market_data import (
     empty_candles_df,
     validate_candles,
 )
+from quantedge.market_data.candles import PROVIDER_ADJUSTED_CANDLE_SCHEMA_VERSION
+from quantedge.reference_data.governance import FYERS_WRITTEN_REFERENCE
 
 _IST = ZoneInfo("Asia/Kolkata")
 
@@ -60,6 +64,24 @@ _RESOLUTION_MAP: dict[Timeframe, str] = {
     Timeframe.M1: "1",
     Timeframe.D1: "1D",
 }
+
+
+def fyers_advertised_history(plan: FyersPlan) -> tuple[AdvertisedHistoryCoverage, ...]:
+    evidence = {"evidence_reference": FYERS_WRITTEN_REFERENCE}
+    if plan == FyersPlan.STANDARD:
+        return (
+            AdvertisedHistoryCoverage(timeframe=Timeframe.M1, rolling_years=1, **evidence),
+            AdvertisedHistoryCoverage(timeframe=Timeframe.D1, rolling_years=5, **evidence),
+        )
+    return tuple(
+        AdvertisedHistoryCoverage(exchange=exchange, timeframe=tf, earliest_date=first, **evidence)
+        for exchange, tf, first in (
+            (Exchange.NSE, Timeframe.M1, date(2017, 12, 4)),
+            (Exchange.NSE, Timeframe.D1, date(1998, 1, 1)),
+            (Exchange.BSE, Timeframe.M1, date(2019, 5, 28)),
+            (Exchange.BSE, Timeframe.D1, date(2019, 5, 28)),
+        )
+    )
 
 
 class FyersHistoricalDataProvider(HistoricalDataProvider):
@@ -115,6 +137,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
             max_daily_days_per_request=self._max_daily_days,
             supports_index_volume=False,
             requires_daily_auth=True,
+            advertised_history=fyers_advertised_history(self._plan),
         )
 
     def auth_state(self) -> AuthenticationState:
@@ -152,7 +175,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
         return instrument.instrument_type, provider_symbol
 
     def _convert_bar_times(
-        self, epoch_val: Decimal, timeframe: Timeframe
+        self, epoch_val: Decimal, timeframe: Timeframe, instrument_id: str, *, equity: bool
     ) -> tuple[datetime, datetime, str, list[str]]:
         if epoch_val != epoch_val.to_integral_value() or epoch_val < 0:
             raise ProviderResponseError(f"Invalid FYERS epoch timestamp: {epoch_val}")
@@ -196,14 +219,28 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
         else:
             bar_open_utc, bar_close_utc = ts_utc - bar_span, ts_utc
 
+        local_open = bar_open_utc.astimezone(_IST).time()
+        auction_candidate = equity and time(15, 30) <= local_open < time(15, 40)
+        cls_tag = SessionClassification.UNKNOWN_SESSION
         if self._calendar is not None:
-            cls_tag = self._calendar.classify_interval_utc(bar_open_utc, bar_close_utc)
+            cls_tag = self._calendar.classify_interval_utc(
+                bar_open_utc, bar_close_utc, instrument_id=instrument_id
+            )
             if cls_tag == SessionClassification.POST_CLOSE:
                 extra_flags.append(DataQualityFlag.POST_CLOSE_SESSION.value)
             elif cls_tag == SessionClassification.SPECIAL_SESSION:
                 extra_flags.append(DataQualityFlag.SPECIAL_SESSION_BAR.value)
             elif cls_tag == SessionClassification.UNKNOWN_SESSION:
                 extra_flags.append(DataQualityFlag.UNKNOWN_SESSION_BAR.value)
+        if cls_tag == SessionClassification.CLOSING_AUCTION and equity:
+            extra_flags.extend(
+                (
+                    DataQualityFlag.POST_CLOSE_SESSION.value,
+                    DataQualityFlag.CLOSING_AUCTION_SESSION.value,
+                )
+            )
+        elif auction_candidate and cls_tag != SessionClassification.REGULAR_SESSION:
+            extra_flags.append(DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value)
         return bar_open_utc, bar_close_utc, provenance, extra_flags
 
     def fetch_historical_candles(
@@ -220,9 +257,14 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
             range_to_epoch=int(request.end_time_utc.timestamp()),
         )
 
+        adjustment = (
+            AdjustmentStatus.PROVIDER_ADJUSTED
+            if inst_type == InstrumentType.EQUITY
+            else AdjustmentStatus.UNVERIFIED
+        )
         notes: list[str] = [
             f"timestamp_convention={self._timestamp_convention.value}",
-            ("adjustment_status=UNVERIFIED_SPLIT_BONUS_OBSERVED_DIVIDEND_UNVERIFIED"),
+            f"adjustment_status={adjustment.value}",
         ]
 
         if raw_resp.status == ResponseStatus.NO_DATA or not raw_resp.candles:
@@ -257,7 +299,7 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
         for row in raw_resp.candles:
             epoch_dec, open_dec, high_dec, low_dec, close_dec, vol_dec = row[:6]
             bar_open_utc, bar_close_utc, provenance_tag, session_flags = self._convert_bar_times(
-                epoch_dec, request.timeframe
+                epoch_dec, request.timeframe, request.instrument_id, equity=not is_index
             )
 
             try:
@@ -305,9 +347,11 @@ class FyersHistoricalDataProvider(HistoricalDataProvider):
                     "close": close_scaled,
                     "volume": volume_val,
                     "source": "fyers",
-                    "adjustment_status": AdjustmentStatus.UNVERIFIED.value,
+                    "adjustment_status": adjustment.value,
                     "is_complete": True,
-                    "schema_version": CANDLE_SCHEMA_VERSION,
+                    "schema_version": PROVIDER_ADJUSTED_CANDLE_SCHEMA_VERSION
+                    if not is_index
+                    else CANDLE_SCHEMA_VERSION,
                     "quality_flags": sorted(flags),
                 }
             )

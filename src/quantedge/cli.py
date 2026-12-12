@@ -55,6 +55,7 @@ from quantedge.ingestion import (
     SQLiteJobStore,
     rate_limit_policy_for_plan,
 )
+from quantedge.ingestion.fyers_adapter import fyers_advertised_history
 from quantedge.ingestion.pilot import (
     evaluate_pilot_preflight,
     fyers_approval_mapping_checklist,
@@ -415,7 +416,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser(
         "pilot-governance-checklist",
-        help="Print FYERS written-response permission mapping checklist (defaults strictly False).",
+        help="Print FYERS written findings and separate operational readiness gates.",
     )
 
     bt_val = subparsers.add_parser(
@@ -583,7 +584,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-2e-synthetic-research",
+        "phase": "phase-3d3b-verified-synthetic-strategy-research",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -914,6 +915,9 @@ def _run_ingestion_plan(args: argparse.Namespace) -> int:
             supported_instrument_types=frozenset({InstrumentType.EQUITY, InstrumentType.INDEX}),
             max_intraday_days_per_request=settings.fyers_intraday_max_days,
             max_daily_days_per_request=settings.fyers_daily_max_days,
+            advertised_history=fyers_advertised_history(settings.fyers_plan)
+            if str(args.provider).strip().lower() == "fyers"
+            else (),
         )
         spec = IngestionPlanSpec(
             dataset_id=str(args.dataset_id),
@@ -1852,6 +1856,7 @@ def _run_pilot_plan(args: argparse.Namespace) -> int:
             supported_instrument_types=frozenset({InstrumentType.EQUITY, InstrumentType.INDEX}),
             max_intraday_days_per_request=settings.fyers_intraday_max_days,
             max_daily_days_per_request=settings.fyers_daily_max_days,
+            advertised_history=fyers_advertised_history(settings.fyers_plan),
         )
         start_d: date | None
         end_d: date | None

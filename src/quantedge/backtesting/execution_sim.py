@@ -27,6 +27,7 @@ from quantedge.backtesting.orders import (
     compute_deterministic_fill_id,
     compute_deterministic_order_id,
 )
+from quantedge.backtesting.protection import ProtectionAudit
 from quantedge.backtesting.slippage import (
     FixedBpsSlippageModel,
     TickBasedSlippageModel,
@@ -37,11 +38,14 @@ from quantedge.backtesting.slippage import (
 from quantedge.core import ExecutionMode
 from quantedge.market_data import (
     IST,
+    AdjustmentStatus,
+    AvailabilitySource,
     ExchangeCalendar,
     InstrumentNotFoundError,
     InstrumentRegistry,
     InstrumentType,
     SessionClassification,
+    SessionType,
     Timeframe,
 )
 from quantedge.portfolio import (
@@ -147,10 +151,14 @@ class OhlcExecutionSimulator:
         *,
         policy: SimulationExecutionPolicy | None = None,
         accountant: PortfolioAccountant | None = None,
+        allow_delivery_carry: bool = False,
+        audit_protection: bool = False,
         _commit_fault_hook: Callable[[str], None] | None = None,
     ) -> None:
         self._policy = policy or SimulationExecutionPolicy()
         self._accountant = accountant
+        self._allow_delivery_carry = allow_delivery_carry
+        self.protection_audit = ProtectionAudit() if audit_protection else None
         self._commit_fault_hook = _commit_fault_hook
         self._allocator = BarLiquidityAllocator(self._policy.liquidity_policy)
         self._machines: dict[str, OrderStateMachine] = {}
@@ -446,6 +454,16 @@ class OhlcExecutionSimulator:
             tick_size = Decimal("0.05")
             lot_size = 1
 
+            if leg.time_in_force == TimeInForce.GTC and (
+                not self._allow_delivery_carry
+                or self._accountant is None
+                or self._accountant.policy.default_product_type != ProductType.DELIVERY
+                or intent.product_type != ProductType.DELIVERY
+                or leg.side != OrderSide.SELL
+                or leg.order_type not in (OrderType.MARKET, OrderType.STOP_MARKET)
+            ):
+                rejection_reason = "UNSUPPORTED_DELIVERY_CARRY_ORDER"
+
             if rejection_reason is None:
                 if inst is None:
                     rejection_reason = f"UNKNOWN_INSTRUMENT:{leg.instrument_id}"
@@ -562,6 +580,7 @@ class OhlcExecutionSimulator:
                         self._inventory_rejected_sells += 1
 
             initial = SimulatedOrder(
+                schema_version="1.1.0" if leg.time_in_force == TimeInForce.GTC else "1.0.0",
                 order_id=order_id,
                 intent_id=intent.intent_id,
                 idempotency_key=f"{intent.idempotency_key}:leg_{idx}",
@@ -692,11 +711,16 @@ class OhlcExecutionSimulator:
         calendar: ExchangeCalendar,
         registry: InstrumentRegistry,
         is_session_close: bool = False,
+        observed_intraday_only: bool = False,
     ) -> tuple[FillRecord, ...]:
         """Evaluate active orders against causal completed bars in `ObservationBatch`."""
         exec_bars = [
             obs for obs in batch.observations if obs.timeframe == self._policy.execution_timeframe
         ]
+        if any(bar.adjustment_status == AdjustmentStatus.PROVIDER_ADJUSTED for bar in exec_bars):
+            raise OrderExecutionError(
+                "Provider-adjusted history cannot drive execution or accounting."
+            )
         if not exec_bars:
             return ()
 
@@ -757,12 +781,37 @@ class OhlcExecutionSimulator:
                     )
             self._last_processed_ist_date = bar_ist_date
 
+            observe = self.protection_audit is not None and self.protection_audit.tracks(
+                instrument_id
+            )
+            prior_orders = self.active_orders_snapshot(instrument_id) if observe else ()
             fills_on_bar = self._evaluate_instrument_bar(
                 instrument_id=instrument_id,
                 bar=bar,
                 calendar=calendar,
                 registry=registry,
+                observed_intraday_only=observed_intraday_only,
             )
+            if observe and self.protection_audit is not None:
+                instrument = registry.find(instrument_id)
+                self.protection_audit.observe(
+                    bar,
+                    prior_orders,
+                    fills_on_bar,
+                    price_evidence=(
+                        bar.is_complete
+                        and instrument is not None
+                        and instrument.is_tradable_on(bar_ist_date)
+                        and self._is_observed_replay_interval(bar, calendar, bar_ist_date)
+                        and bar.volume is not None
+                        and bar.volume > 0
+                        and 0
+                        < bar.low_scaled
+                        <= min(bar.open_scaled, bar.close_scaled)
+                        <= max(bar.open_scaled, bar.close_scaled)
+                        <= bar.high_scaled
+                    ),
+                )
             batch_fills.extend(fills_on_bar)
 
         if is_session_close and exec_bars:
@@ -778,7 +827,7 @@ class OhlcExecutionSimulator:
 
         return tuple(batch_fills)
 
-    def build_report(self) -> ExecutionReport:
+    def build_report(self, *, observed_through_utc: datetime | None = None) -> ExecutionReport:
         """Assemble deterministic immutable `ExecutionReport` with orders, fills, and counts."""
         ordered_ids = sorted(self._machines, key=lambda oid: self._submission_seq[oid])
         final_orders = tuple(self._machines[oid].order for oid in ordered_ids)
@@ -829,6 +878,9 @@ class OhlcExecutionSimulator:
             fills=tuple(self._fills),
             audit_events=tuple(audit_events),
             diagnostics=diagnostics,
+            protection=self.protection_audit.finalize(observed_through_utc)
+            if self.protection_audit is not None and observed_through_utc is not None
+            else None,
         )
 
     def active_orders_snapshot(self, instrument_id: str) -> tuple[SimulatedOrder, ...]:
@@ -853,6 +905,34 @@ class OhlcExecutionSimulator:
                 self._active_order_ids_by_inst.pop(instrument_id, None)
         return sorted(machines, key=lambda m: self._submission_seq[m.order.order_id])
 
+    def _is_observed_replay_interval(
+        self, bar: CandleObservation, calendar: ExchangeCalendar, bar_date: date
+    ) -> bool:
+        visible = calendar.describe_date_as_of(
+            bar_date, known_as_of_utc=bar.effective_availability_time_utc
+        )
+        entry = visible.entry
+        return not (
+            entry is None
+            or entry.session is None
+            or not visible.is_trading_day
+            or entry.availability_source != "OBSERVED"
+            or bar.availability_source != AvailabilitySource.OBSERVED
+            or bar.availability_time_utc != bar.effective_availability_time_utc
+            or bar.adjustment_status != AdjustmentStatus.RAW
+            or not bar.bar_close_time_utc
+            <= bar.effective_availability_time_utc
+            <= entry.session.bounds_utc(bar_date)[1]
+            or (
+                entry.session.session_type != SessionType.REGULAR
+                and not self._policy.allow_special_session_execution
+            )
+            or not any(
+                start <= bar.bar_open_time_utc < bar.bar_close_time_utc <= end
+                for start, end in entry.session.segment_bounds_utc(bar_date)
+            )
+        )
+
     def _is_bar_tradable_and_in_session(
         self,
         *,
@@ -860,33 +940,39 @@ class OhlcExecutionSimulator:
         bar: CandleObservation,
         calendar: ExchangeCalendar,
         registry: InstrumentRegistry,
+        observed_intraday_only: bool,
     ) -> bool:
         bar_date = bar.bar_open_time_utc.astimezone(IST).date()
-        if self._policy.require_verified_calendar:
-            status = calendar.describe_date(bar_date)
-            if not status.is_verified or not status.is_trading_day:
+        if observed_intraday_only:
+            if not self._is_observed_replay_interval(bar, calendar, bar_date):
                 self._session_filtered_skips += 1
                 return False
+        else:
+            if self._policy.require_verified_calendar:
+                status = calendar.describe_date(bar_date)
+                if not status.is_verified or not status.is_trading_day:
+                    self._session_filtered_skips += 1
+                    return False
 
-        classification = calendar.classify_interval_utc(
-            bar.bar_open_time_utc,
-            bar.bar_close_time_utc,
-        )
-        if classification == SessionClassification.UNKNOWN_SESSION:
-            self._session_filtered_skips += 1
-            return False
-        if (
-            classification == SessionClassification.POST_CLOSE
-            and not self._policy.allow_post_close_execution
-        ):
-            self._session_filtered_skips += 1
-            return False
-        if (
-            classification == SessionClassification.SPECIAL_SESSION
-            and not self._policy.allow_special_session_execution
-        ):
-            self._session_filtered_skips += 1
-            return False
+            classification = calendar.classify_interval_utc(
+                bar.bar_open_time_utc,
+                bar.bar_close_time_utc,
+            )
+            if classification == SessionClassification.UNKNOWN_SESSION:
+                self._session_filtered_skips += 1
+                return False
+            if (
+                classification == SessionClassification.POST_CLOSE
+                and not self._policy.allow_post_close_execution
+            ):
+                self._session_filtered_skips += 1
+                return False
+            if (
+                classification == SessionClassification.SPECIAL_SESSION
+                and not self._policy.allow_special_session_execution
+            ):
+                self._session_filtered_skips += 1
+                return False
 
         inst = registry.find(instrument_id)
         if (
@@ -912,6 +998,7 @@ class OhlcExecutionSimulator:
         bar: CandleObservation,
         calendar: ExchangeCalendar,
         registry: InstrumentRegistry,
+        observed_intraday_only: bool,
     ) -> list[FillRecord]:
         active = self._active_orders_for(instrument_id)
         if not active:
@@ -932,13 +1019,27 @@ class OhlcExecutionSimulator:
             bar=bar,
             calendar=calendar,
             registry=registry,
+            observed_intraday_only=observed_intraday_only,
         ):
             return []
 
         candidates: dict[str, _FillCandidate] = {}
         deferred_stop_limit_ids: set[str] = set()
         for machine in eligible:
-            cand, deferred = self._inspect_order_on_bar(machine=machine, bar=bar)
+            if machine.order.time_in_force == TimeInForce.GTC:
+                specification = registry.get(instrument_id).specification_on(
+                    bar.bar_open_time_utc.astimezone(IST).date()
+                )
+                if (
+                    specification.lot_size != machine.order.lot_size
+                    or specification.tick_size != machine.order.tick_size
+                ):
+                    raise OrderExecutionError("Delivery carry order crossed a lot/tick revision.")
+            cand, deferred = self._inspect_order_on_bar(
+                machine=machine,
+                bar=bar,
+                managed_exits=observed_intraday_only,
+            )
             if deferred:
                 deferred_stop_limit_ids.add(machine.order.order_id)
             if cand is not None:
@@ -949,6 +1050,10 @@ class OhlcExecutionSimulator:
             candidates=candidates,
         )
 
+        if observed_intraday_only:
+            # Opening fills have a known ordering relative to inferred intrabar fills.
+            # Stable sort preserves the ambiguity policy for equal simulated times.
+            execution_plan.sort(key=lambda m: candidates[m.order.order_id].fill_time_utc)
         emitted: list[FillRecord] = []
         for machine in execution_plan:
             order = machine.order
@@ -965,7 +1070,7 @@ class OhlcExecutionSimulator:
                 raise OrderExecutionError(
                     "Cross-date fill recognition requires historical fee and settlement handling."
                 )
-            if order.strategy_id == "__system_intraday_square_off__":
+            if not observed_intraday_only and order.strategy_id == "__system_intraday_square_off__":
                 session_day = bar.bar_open_time_utc.astimezone(IST).date()
                 entry = calendar.describe_date(session_day).entry
                 if entry is None or entry.session is None:
@@ -974,6 +1079,12 @@ class OhlcExecutionSimulator:
                 if bar.effective_availability_time_utc > session_close:
                     continue
 
+            if (
+                observed_intraday_only
+                and order.side == OrderSide.SELL
+                and (self.position_for(instrument_id) <= 0)
+            ):
+                continue
             if (
                 cand.activated_stop_at_utc is not None
                 and order.status == OrderStatus.TRIGGER_PENDING
@@ -987,6 +1098,19 @@ class OhlcExecutionSimulator:
                 if cand.is_gap_stop_trigger:
                     self._gap_stop_activations += 1
                 order = machine.order
+                if observed_intraday_only and order.exit_coordination_group is not None:
+                    for sibling in self._active_orders_for(instrument_id):
+                        other = sibling.order
+                        if other.order_id != order.order_id and (
+                            other.exit_coordination_group == order.exit_coordination_group
+                        ):
+                            self.cancel_order(
+                                other.order_id,
+                                at_utc=cand.activated_stop_at_utc,
+                                visible_at_utc=bar.effective_availability_time_utc,
+                                reason="MANAGED_STOP_TRIGGERED",
+                            )
+                            self._coordinated_exit_cancellations += 1
 
             desired_qty = order.remaining_quantity
             pre_cash_qty: int | None = None
@@ -1259,6 +1383,7 @@ class OhlcExecutionSimulator:
         *,
         machine: OrderStateMachine,
         bar: CandleObservation,
+        managed_exits: bool = False,
     ) -> tuple[_FillCandidate | None, bool]:
         """Evaluate stop activation and fill eligibility for one order on `bar`.
 
@@ -1320,7 +1445,9 @@ class OhlcExecutionSimulator:
             if order.stop_price is None:
                 raise OrderExecutionError(f"STOP_MARKET {order.order_id!r} lacks stop_price.")
             stop_p = order.stop_price
-            if order.status == OrderStatus.OPEN:
+            if order.status == OrderStatus.OPEN or (
+                (managed_exits or order.time_in_force == TimeInForce.GTC) and order.stop_triggered
+            ):
                 return (
                     _FillCandidate(
                         reference_price=open_p,

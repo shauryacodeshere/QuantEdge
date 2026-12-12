@@ -61,3 +61,9 @@ Before any task or pull request is accepted:
 5. In Phase 0+, CLI `quantedge version` and `quantedge health-check` execute cleanly without contacting external brokers.
 
 Phase 2D verification covers independent sample-risk arithmetic, randomized drawdown paths, exact-interval benchmark regression, degenerate ratios, position episodes, fee attribution, irregular exposure weighting, unsupported flows, stale marks, missing history, corrupt reports and artifacts, policy-sensitive identity, CLI round trips and byte-for-byte source preservation. Run `uv run pytest -k phase2d` for focused diagnostics. The separate `scripts/benchmark_phase2d_analytics.py` benchmarks saved artifacts and a one-million-row Parquet scan. Replay creation is outside the timed evaluation.
+
+### Phase 3D.3A execution and universe regressions
+
+Use deterministic synthetic fixtures to verify recognition latency, protected quantities, post-entry close evidence and ambiguous entry-candle extrema. Assert that opening exits precede inferred intrabar exits and that a partially filled triggered stop keeps its remaining inventory protected while cancelling the competing target. Test overnight gaps, causal trailing changes, session liquidation and reservation release before replay completion. Repeated persisted runs must reproduce their protection diagnostics and fingerprints.
+
+Use revisioned reference fixtures to distinguish membership and coverage available at a historical cutoff from later changes. Assert that future constituent changes preserve an earlier selection, and that missing coverage, stale cutoffs, mismatched snapshot identities and incomplete or inconsistent investment universes fail closed. Keep deterministic tie-breaking and complete-universe rebalance tests in the normal suite.

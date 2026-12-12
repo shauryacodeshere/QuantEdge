@@ -280,22 +280,34 @@ def test_logical_equivalence_detects_value_and_quality_flag_diffs(tmp_path: Path
 
 
 @pytest.mark.unit
-def test_fyers_governance_checklist_defaults_false_and_pilot_preflight_blocks_real(
+def test_fyers_scoped_written_findings_and_pilot_preflight_blocks_real(
     tmp_path: Path,
 ) -> None:
     checklist = fyers_approval_mapping_checklist()
     keys = {item.permission_key for item in checklist}
     assert keys == set(FyersGovernancePermissionKey)
-    assert all(item.verified is False for item in checklist)
+    findings = {item.permission_key.value: item.finding_status for item in checklist}
+    assert findings["LOCAL_HISTORICAL_STORAGE"] == "CONFIRMED"
+    assert findings["PAPER_OR_VIRTUAL_TRADING"] == "DENIED"
+    assert findings["RAW_PRICE_AVAILABILITY"] == "DENIED"
+    for topic in (
+        "PRIVATE_CLOUD_STORAGE",
+        "RETENTION_POST_SUBSCRIPTION_EXPIRY",
+        "CORPORATE_ACTION_ADJUSTMENT_METHOD",
+        "RETROSPECTIVE_REVISIONS",
+        "REALTIME_PAPER_RESTRICTION_SCOPE",
+        "CROSS_BROKER_SIGNALS",
+    ):
+        assert findings[topic] == "UNRESOLVED"
 
     storage_gov, source_gov = map_fyers_checklist_to_governance(checklist)
     assert storage_gov.fyers_licensing_verified is False
     assert storage_gov.cash_dividend_adjustment_verified is False
     assert storage_gov.raw_execution_prices_available is False
     assert storage_gov.is_authoritative_research_ready is False
-    assert source_gov.local_storage_approved is False
+    assert source_gov.is_permission_granted("local_storage_approved")
     assert source_gov.historical_retrieval_approved is False
-    assert source_gov.derived_research_approved is False
+    assert source_gov.is_permission_granted("derived_research_approved")
 
     spec = load_pilot_spec(Path("configs/pilot_fyers_standard.toml"))
     assert spec.allow_real_provider_execution is False

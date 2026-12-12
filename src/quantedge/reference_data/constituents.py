@@ -107,6 +107,22 @@ class HistoricalConstituentRegistry:
             return ()
         return tuple(revs[rev] for rev in sorted(revs))
 
+    def coverage_known_as_of(self, known_as_of_utc: datetime) -> tuple[IndexCoverageWindow, ...]:
+        """Select the latest coverage revisions recorded by the evidence cutoff."""
+        if known_as_of_utc.utcoffset() is None:
+            raise ReferenceCoverageError("Coverage cutoff must be timezone-aware.")
+        selected = []
+        for name in sorted(self._coverage_revs):
+            revisions = self._coverage_revs[name]
+            known = [
+                record
+                for record in revisions.values()
+                if record.ingestion_time_utc <= known_as_of_utc
+            ]
+            if known:
+                selected.append(max(known, key=lambda record: record.revision))
+        return tuple(selected)
+
     def has_complete_coverage(
         self, index_id: str, *, start_date: date, end_date: date
     ) -> tuple[bool, tuple[tuple[date, date], ...]]:

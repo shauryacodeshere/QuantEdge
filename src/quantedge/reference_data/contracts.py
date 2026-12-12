@@ -68,6 +68,20 @@ class SourceProvenance(BaseModel):
         return _optional_utc(value, "retrieved_at_utc")
 
 
+class ProviderFindingStatus(StrEnum):
+    CONFIRMED = "CONFIRMED"
+    DENIED = "DENIED"
+    UNRESOLVED = "UNRESOLVED"
+
+
+class ProviderGovernanceFinding(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    topic: str
+    status: ProviderFindingStatus
+    summary: str
+
+
 class SourceGovernanceRecord(BaseModel):
     """Explicit permission & retention matrix per external data source (default unapproved)."""
 
@@ -86,12 +100,16 @@ class SourceGovernanceRecord(BaseModel):
     applicable_restrictions: tuple[str, ...] = Field(default=())
     permission_evidence: tuple[str, ...] = Field(default=())
     verified_at_utc: datetime | None = Field(default=None)
+    provider_findings: tuple[ProviderGovernanceFinding, ...] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
+    written_response_date: date | None = Field(default=None, exclude_if=lambda v: v is None)
     notes: str = Field(default="")
 
     @field_validator("schema_version")
     @classmethod
     def _validate_schema_version(cls, value: str) -> str:
-        if value not in SUPPORTED_REFERENCE_DATA_SCHEMA_VERSIONS:
+        if value not in SUPPORTED_REFERENCE_DATA_SCHEMA_VERSIONS | {"1.1.0"}:
             raise ValueError(f"Unsupported SourceGovernanceRecord schema_version: {value!r}")
         return value
 

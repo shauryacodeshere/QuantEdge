@@ -19,10 +19,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from quantedge.core.config import AppSettings, FyersPlan
@@ -40,6 +42,7 @@ from quantedge.ingestion import (
     SQLiteJobStore,
     rate_limit_policy_for_plan,
 )
+from quantedge.ingestion.contracts import HistoricalCandleRequest, HistoricalCandleResponse
 from quantedge.ingestion.pilot import (
     ControlledPilotSpec,
     FyersGovernanceChecklistItem,
@@ -51,7 +54,9 @@ from quantedge.ingestion.pilot import (
     map_fyers_checklist_to_source_governance,
 )
 from quantedge.market_data import (
+    CANDLE_SCHEMA_VERSION,
     IST,
+    AdjustmentStatus,
     CalendarDayStatus,
     ExchangeCalendar,
     SessionSchedule,
@@ -66,6 +71,7 @@ from quantedge.reference_data import (
     SourceGovernanceRecord,
     build_synthetic_reference_fixture_bundle,
 )
+from quantedge.reference_data.contracts import ProviderFindingStatus
 from quantedge.storage import (
     CompactionOutcome,
     CompactionPolicyConfig,
@@ -77,6 +83,26 @@ from quantedge.storage import (
     WarehouseConfig,
     compact_sealed_dataset,
 )
+
+
+class _LegacySyntheticPilotProvider(FyersHistoricalDataProvider):
+    """Preserve the mixed-asset legacy fixture with exclusively mocked responses."""
+
+    def fetch_historical_candles(
+        self, request: HistoricalCandleRequest
+    ) -> HistoricalCandleResponse:
+        response = super().fetch_historical_candles(request)
+        return (
+            replace(
+                response,
+                candles=response.candles.with_columns(
+                    pl.lit(AdjustmentStatus.UNVERIFIED.value).alias("adjustment_status"),
+                    pl.lit(CANDLE_SCHEMA_VERSION).alias("schema_version"),
+                ),
+            )
+            if response.candles.height
+            else response
+        )
 
 
 def map_fyers_checklist_to_governance(
@@ -91,7 +117,11 @@ def map_fyers_checklist_to_governance(
 
     def _is_ok(key: FyersGovernancePermissionKey) -> bool:
         item = by_key.get(key)
-        return item is not None and item.verified
+        return (
+            item is not None
+            and item.verified
+            and item.finding_status != ProviderFindingStatus.DENIED
+        )
 
     local_ok = _is_ok(FyersGovernancePermissionKey.LOCAL_HISTORICAL_STORAGE)
     retention_ok = _is_ok(FyersGovernancePermissionKey.RETENTION_POST_SUBSCRIPTION_EXPIRY)
@@ -399,7 +429,7 @@ def rehearse_controlled_pilot(
         sleep_fn=_advance_clock,
         now_fn=lambda: sim_now[0],
     )
-    provider = FyersHistoricalDataProvider(
+    provider = _LegacySyntheticPilotProvider(
         client=client,
         auth_service=auth,
         registry=reg,

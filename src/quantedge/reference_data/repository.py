@@ -741,12 +741,13 @@ class ReferenceDataRepository:
             ).fetchall()
         return [date.fromisoformat(str(r["trading_date"])) for r in rows]
 
-    def create_snapshot(self, *, now_utc: datetime | None = None) -> ReferenceSnapshot:
-        """Persist and return a reproducible SHA-256 fingerprint of active reference data."""
-        ts = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    def _describe_snapshot(
+        self,
+        ts: datetime,
+        constituents: HistoricalConstituentRegistry,
+    ) -> ReferenceSnapshot:
         cal = self.load_calendar()
         actions = self.load_corporate_action_ledger().latest_records()
-        constituents = self.load_constituent_registry()
         lifecycle = self.load_lifecycle_events()
         gov = self.load_governance_policies()
         cov_summary = self.describe_coverage()
@@ -766,7 +767,7 @@ class ReferenceDataRepository:
         fingerprint = _sha256_canonical(fingerprint_payload)
         snapshot_id = f"refsnap_{fingerprint[:24]}"
 
-        snap = ReferenceSnapshot(
+        return ReferenceSnapshot(
             snapshot_id=snapshot_id,
             created_at_utc=ts,
             calendar_count=len(cal_payload),
@@ -779,6 +780,24 @@ class ReferenceDataRepository:
             authoritative_research_ready=bool(cov_summary["authoritative_research_ready"]),
             blocking_reasons=tuple(str(b) for b in cov_summary["blocking_reasons"]),
         )
+
+    def verify_constituent_snapshot(
+        self, snapshot_id: str
+    ) -> tuple[ReferenceSnapshot, HistoricalConstituentRegistry]:
+        """Bind captured constituent records to the current archived reference identity."""
+        expected = self.get_snapshot(snapshot_id)
+        constituents = self.load_constituent_registry()
+        actual = self._describe_snapshot(expected.created_at_utc, constituents)
+        if actual != expected:
+            raise ReferenceDataError(
+                "Reference repository no longer matches the selected snapshot."
+            )
+        return expected, constituents
+
+    def create_snapshot(self, *, now_utc: datetime | None = None) -> ReferenceSnapshot:
+        """Persist and return a reproducible SHA-256 fingerprint of active reference data."""
+        ts = (now_utc or datetime.now(UTC)).astimezone(UTC)
+        snap = self._describe_snapshot(ts, self.load_constituent_registry())
         with self._write_tx() as conn:
             conn.execute(
                 """

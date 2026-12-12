@@ -252,7 +252,9 @@ def evaluate_readiness_for_purpose(
     if purpose == ResearchPurpose.REPRODUCIBLE_BACKTESTING:
         no_unverified_adj = (
             bool(adjustment_statuses)
-            and AdjustmentStatus.UNVERIFIED not in adjustment_statuses
+            and not {AdjustmentStatus.UNVERIFIED, AdjustmentStatus.PROVIDER_ADJUSTED}.intersection(
+                adjustment_statuses
+            )
             and metrics.unverified_adjustment_records == 0
         )
         checks.append(

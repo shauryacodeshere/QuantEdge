@@ -96,3 +96,11 @@ QuantEdge is architected from inception as a **multi-instrument** platform suppo
 - **Not a black-box auto-trader:** Live capital cannot be deployed without passing full statistical, operational, and paper-trading gates (`ROADMAP.md`).
 - **Not a cloud-heavy microservices cluster:** Runs as a cleanly bounded modular monolith to avoid distributed-systems complexity before product-market/strategy validation.
 - **Not verified for third-party data completeness yet:** FYERS API capabilities (historical depth, expired F&O data, option chains, rate limits) remain unverified until Phase 1 spike testing.
+
+## Planned News and Event Intelligence
+
+Subject to source authorization, the research platform will support licensed historical and real-time financial news, official exchange filings, and corporate announcements. Coverage will include stock, sector and macroeconomic events. The research workflow will resolve entities against point-in-time reference data, deduplicate overlapping coverage, classify events, and evaluate financial sentiment.
+
+Event features may include sentiment direction, relevance, severity, novelty, credibility and recency with configurable decay. Features will preserve publication, observed availability, ingestion and revision times. A missing or uncovered news interval will remain distinguishable from an observed neutral sentiment reading. Reproducible extraction may use rule-based references, FinBERT or LLM-based extraction as candidates. Model choice follows evidence and source rights.
+
+Experiments will compare quantitative-only and sentiment-enhanced models on a common causal baseline, including coverage-matched ablations and identical costs. Independent risk controls will own event-driven exposure restrictions and fail-closed behavior. Historical news licensing and archive availability will be investigated with real market-data and reference dependencies. Feed integration, model implementation and sentiment-based trading require later phase approval.

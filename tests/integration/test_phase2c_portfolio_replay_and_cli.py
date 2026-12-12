@@ -1610,3 +1610,190 @@ def test_phase2e2b_detects_modified_artifacts(performance_source, field, error):
     store._sha_path(run.identity.run_id).write_text(sha256(raw).hexdigest())
     with pytest.raises(BacktestDataError, match=error):
         evaluate(root, run.identity.run_id, AnalyticsConfig())
+
+
+def test_phase1c5b1_provider_adjusted_cannot_drive_execution_or_accounting(performance_source):
+    from quantedge.backtesting import validate_authoritative_accounting_policy
+
+    _, run = performance_source
+    config = run.config.model_copy(update={"adjustment_status": AdjustmentStatus.PROVIDER_ADJUSTED})
+    assert "RAW" in validate_authoritative_accounting_policy(
+        accounting_policy=config.accounting_policy,
+        fee_schedules=config.fee_schedules,
+        adjustment_status=config.adjustment_status,
+        start_time_utc=config.start_time_utc,
+        end_time_utc=config.end_time_utc,
+    )
+    with pytest.raises(BacktestGovernanceError, match="Provider-adjusted history"):
+        run_backtest_replay(
+            warehouse=None,
+            config=config,
+            strategy=BarCountProbeStrategy(target_instrument_id="NSE_EQ_TCS"),
+        )
+
+
+def test_phase3a_strategy_feature_view_in_delayed_warehouse_replay(tmp_path):
+    from quantedge.backtesting.fingerprints import verify_run_fingerprints
+    from quantedge.features import FeatureConfig, FeatureKind, FeatureSpec, FeatureStatus
+    from quantedge.strategies import FeatureStrategyContext
+
+    opening = datetime(2025, 1, 2, 4, 15, tzinfo=UTC)
+    opens = [opening + timedelta(minutes=i) for i in range(3)]
+    avail = [
+        opens[0] + timedelta(minutes=1, milliseconds=250),
+        opens[1] + timedelta(minutes=1),
+        opens[2] + timedelta(minutes=1),
+    ]
+    wh, ds, registry, calendar = _build_short_session_warehouse(
+        tmp_path,
+        tag="features",
+        opens=opens,
+        volumes=[1000] * 3,
+        avail_times=avail,
+    )
+    spec = FeatureSpec(kind=FeatureKind.PERCENT_RETURN, timeframe=Timeframe.M1)
+
+    class FeatureProbe(BarCountProbeStrategy):
+        def __init__(self):
+            super().__init__(target_instrument_id="NSE_EQ_TCS")
+            self.values = []
+
+        def _record(self, batch, context):
+            assert isinstance(context, FeatureStrategyContext)
+            assert context.feature_view.decision_time_utc == batch.decision_time_utc
+            value = context.feature_view.get("NSE_EQ_TCS", Timeframe.M1, spec.feature_id)
+            assert (
+                value is not None
+                and value.effective_availability_time_utc <= context.current_time_utc
+            )
+            self.values.append(value)
+
+        def on_warmup_observation(self, batch, context):
+            self._record(batch, context)
+            return super().on_warmup_observation(batch, context)
+
+        def on_market_observation(self, batch, context):
+            self._record(batch, context)
+            return super().on_market_observation(batch, context)
+
+    config = BacktestConfig(
+        strategy_id="test_bar_count_probe_v1",
+        dataset_id=ds.dataset_id,
+        dataset_version=ds.dataset_version,
+        adjustment_status=AdjustmentStatus.RAW,
+        start_time_utc=opening,
+        end_time_utc=avail[-1],
+        instrument_ids=("NSE_EQ_TCS",),
+        timeframes=(Timeframe.M1,),
+        allow_synthetic_data=True,
+        warmup_bars=1,
+        features=FeatureConfig(specs=(spec,)),
+    )
+    strategy = FeatureProbe()
+    run = run_backtest_replay(
+        warehouse=wh,
+        config=config,
+        strategy=strategy,
+        registry=registry,
+        calendar=calendar,
+        persist_run=True,
+    )
+    assert not run.signals
+    assert [value.decision_time_utc for value in strategy.values] == avail
+    assert strategy.values[0].status == FeatureStatus.WARMUP
+    assert [value.value for value in strategy.values[1:]] == [0, 0]
+    assert all(
+        value.manifest_id == run.manifest.feature_manifest.manifest_id for value in strategy.values
+    )
+    store = BacktestRunStore(wh.config.warehouse_root)
+    assert verify_run_fingerprints(store.load_run(run.identity.run_id))
+    repeat = run_backtest_replay(
+        warehouse=wh,
+        config=config,
+        strategy=FeatureProbe(),
+        registry=registry,
+        calendar=calendar,
+    )
+    assert repeat.identity.result_fingerprint_sha256 == run.identity.result_fingerprint_sha256
+    from quantedge.features import RegimeSpec, TrendDirection, regime_id
+
+    fast, slow, adx, vol = (
+        FeatureSpec(kind=kind, timeframe=Timeframe.M1, periods=n)
+        for kind, n in (
+            (FeatureKind.EMA, 1),
+            (FeatureKind.EMA, 2),
+            (FeatureKind.ADX, 1),
+            (FeatureKind.NORMALIZED_ATR, 1),
+        )
+    )
+    regime = RegimeSpec(
+        timeframe=Timeframe.M1,
+        fast_ema_id=fast.feature_id,
+        slow_ema_id=slow.feature_id,
+        adx_id=adx.feature_id,
+        volatility_id=vol.feature_id,
+        max_age_seconds=1,
+        reference_window=2,
+    )
+
+    class RegimeProbe(FeatureProbe):
+        def __init__(self):
+            super().__init__()
+            self.regimes = []
+
+        def _record(self, batch, context):
+            super()._record(batch, context)
+            self.regimes.append(
+                context.feature_view.get_regime("NSE_EQ_TCS", Timeframe.M1, regime_id(regime))
+            )
+
+    regime_probe = RegimeProbe()
+    configured = config.model_copy(
+        update={"features": FeatureConfig(specs=(spec, fast, slow, adx, vol), regimes=(regime,))}
+    )
+    regime_run = run_backtest_replay(
+        warehouse=wh,
+        config=configured,
+        strategy=regime_probe,
+        registry=registry,
+        calendar=calendar,
+        persist_run=True,
+    )
+    assert [row.direction for row in regime_probe.regimes] == [
+        TrendDirection.UNKNOWN,
+        TrendDirection.NEUTRAL,
+        TrendDirection.NEUTRAL,
+    ]
+    assert regime_probe.regimes[0].effective_availability_time_utc == avail[0]
+    assert store.load_run(regime_run.identity.run_id).manifest.feature_manifest.config.regimes == (
+        regime,
+    )
+    original = calendar.get_entry(opening.date())
+    future_closure = TradingDayEntry(
+        trading_date=original.trading_date,
+        is_trading_day=False,
+        revision=2,
+        availability_source="OBSERVED",
+        availability_time_utc=avail[-1] + timedelta(hours=1),
+    )
+    revised = ExchangeCalendar.from_revision_log([original, future_closure])
+    revised_probe = FeatureProbe()
+    future_mutation = run_backtest_replay(
+        warehouse=wh,
+        config=config,
+        strategy=revised_probe,
+        registry=registry,
+        calendar=revised,
+    )
+    assert revised_probe.values == strategy.values
+    assert (
+        future_mutation.identity.result_fingerprint_sha256 == run.identity.result_fingerprint_sha256
+    )
+    legacy = run_backtest_replay(
+        warehouse=wh,
+        config=config.model_copy(update={"features": None}),
+        strategy=BarCountProbeStrategy(target_instrument_id="NSE_EQ_TCS"),
+        registry=registry,
+        calendar=calendar,
+    )
+    assert legacy.manifest.feature_manifest is None

@@ -438,3 +438,61 @@ Performance evaluation reads an immutable completed replay and exhausts its chec
 A versioned replay evidence digest covers attribution records and their source result. Replay and analytics share the historical logical digest formulas, which preserves persistence-independent result identity. Analytics verifies producer inputs when available and labels legacy integrity explicitly. Digests detect inconsistent artifacts and require a trusted copy for authentication. The analytics implementation identity covers package source, project metadata, the dependency lock when present, and active metric and Parquet dependencies. Credentials and generated artifacts fall outside this source scope.
 
 A replay batch can contain observations from several sessions at one effective availability time. Execution processes trading dates in ascending order and retains the existing instrument order within each date. Once the simulator rolls forward, older bars receive no execution opportunity. Accounting retains its existing cross-date fill-recognition guard.
+
+### ADR-040 — Scoped FYERS evidence and separate research and execution prices
+
+Use the owner-supplied written response as evidence for specific permissions and provider semantics. Keep operational readiness on the existing independent gates. Preserve previous snapshot and candle labels. Use source-specific adjusted OHLCV for eligible exploratory research and reject it in simulated fills, accounting and transaction-cost calculations.
+
+A corporate action applied retrospectively can alter values before its announcement or effective date. Absolute price, historical volume, liquidity, turnover, position sizing and threshold features are particularly exposed to future information. Exact methodology and revision behavior require further evidence. A future dual-price design can align versioned research observations with independently sourced raw executable prices using point-in-time symbol and corporate-action evidence. Approval of that design and its raw-price source is separate from the current clarification.
+
+CAS classification requires dated session evidence and instrument eligibility. Preserve unresolved bars through quarantine and retain the existing continuous-session calendar for regular research.
+
+### ADR-041 — One causal kernel for historical features and replay
+
+Use one incremental kernel for historical batch iteration and replay so gaps, late observations, adjusted data and availability have the same semantics on both paths. Keep one fixed-capacity window per instrument, timeframe and unique lookback. Sum scaled prices exactly and use Float64 for analytics outputs. Use the existing calendar revision lookup before feature-enabled replay's session filter and again for feature bucket validation. Publish immutable current-decision results via a feature-aware extension to the existing strategy context. Persist the feature manifest with replay, and leave feature-table materialization to offline research callers.
+
+### ADR-042 — Shared indicator state within Phase 3A streams
+
+Keep the same causal stream validation and reset boundary for both historical and incremental features. Within each stream, equal-width price indicators share integer sums and squared sums, EMA periods share recursive state, and MACD signal and histogram share the signal smoother. Return volatility uses a bounded sample window and a centered two-pass calculation. Range indicators validate OHLC independently so a bad high or low cannot contaminate their prior-close chain or suppress a separately valid close-only result.
+
+### ADR-043 — Align feature dependencies by close and effective availability
+
+Require completed intervals, an actual availability cutoff, bounded history and explicit freshness for backward alignment. Stage equal closes in the same decision before joining. Benchmark returns require exact matching interval endpoints and reset the paired rolling window if an interval is missing. Prior-session carry requires explicit dependency policy.
+
+Use observed calendar segments for session progress and VWAP prefix completeness. Compare same-slot volumes only against eligible prior regular-session buckets. Require an eligible prior tail and explicit as-of action clearance on raw prices for opening gaps. Provider-adjusted OHLCV remains subject to ADR-040.
+
+### ADR-044 — Classify regimes inside the existing causal feature pipeline
+
+Use explicit registration of native EMA, ADX and volatility outputs, and share the existing ATR smoother for normalized ATR. The classifier reads feature results and continuity decisions, which keeps recursive indicators, time validation and session policy in one place. Reuse backward alignment's freshness cutoff. Synchronized native reads preserve one sample per source candle and keep instrument and benchmark states distinct. Repeatedly applying an as-of label to a faster clock would distort confirmation counts and the historical reference, so the decision view publishes unknown when the native source supplies no reading.
+
+Version thresholds and bind them to the existing feature manifest. Keep evidence quality separate from inferred labels and keep trend direction, strength and volatility independent. Maintain a bounded trailing reference with quantiles evaluated before insertion. Confirmation and hysteresis affect the research view only. This preserves existing feature-only replay, provenance and operational boundaries.
+
+### ADR-045 — Baseline strategies emit signals and replay manages fill-aware protection
+
+Use registered native features and the observed exchange calendar for intraday strategy decisions. Keep entries, stops and targets in the existing replay, sizing and accounting path. Entry IOC semantics give one eligible bar opportunity and release any unfilled remainder. Admit protection only for recognized lots and apply the ordinary eligibility clock. The entry candle is therefore exposed until recognition and subsequent execution eligibility. Reject a run if valid protection cannot be installed or outstanding intraday inventory cannot be liquidated by the close.
+
+Use the simulator's inventory-capped stop/limit coordination for mean reversion. Respect its configured adverse-first or ambiguity-skip policy. Reconcile partial exits and cancel stale protection before replacing it. Once a stop triggers, remove the competing target before the next decision's execution opportunity. A strategy-driven, timed or session exit replaces protection with a single market sell. These are sequenced replay operations and provide no guarantee of exchange-native atomic OCO. A gapped or untradeable bar may change the fill price or prevent any fill.
+
+Sizing uses the existing stop-risk budget with an optional absolute per-share distance. Preserve fee and cash admission, dated instrument rules, inventory, and accounting reconciliation. Count other working entries against the planned gross cap. Use only exploratory raw-price replay for these plugins. Production risk approval and broker-specific execution remain outside this phase.
+
+### ADR-046 — Daily delivery decisions with persistent synthetic protection
+
+Bind daily crossover and ranking signals to observed session endpoints and existing features. Require full fixed-universe coverage for ranking, even when that means skipping a scheduled rebalance. Sort tied scores by instrument ID. Do not reconstruct earlier relative returns after a delayed benchmark arrives. This keeps both the cohort and the strategy's notion of the universe causal.
+
+Use the existing cash, fee, inventory and settlement ledgers. IOC entries create protection only for recognized inventory, leaving the entry-candle exposure in ADR-045 explicit. Delivery SELL protection uses a scoped simulator GTC order with ordinary full-bar eligibility. Recreating DAY stops from the first observed bar of the following session would miss or retroactively model that session's opening gap. A GTC stop remains eligible as it was before the overnight gap, and its triggered remainder stays marketable after a partial fill. Tighten only after the supporting daily observation is known. Retain existing intraday behavior and decline unsupported carry across dated lot/tick changes. At replay end cancel remaining orders and retain deliverable holdings at observed closing marks.
+
+Treat buy-and-hold and zero-interest cash as independent comparable runs. Equal cash budgets express intended basket weights before fees and execution, and unsettled delivery proceeds cannot be recycled before release. Require explicit corporate-action and settlement coverage for trading and reject unsupported actions instead of adjusting the holdings or historical returns synthetically.
+
+### ADR-047 — Measure unprotected exposure without reconstructing candle paths
+
+Audit all five active managed strategies at the simulator boundary. Use recognized fills for position quantities, existing full-bar eligibility for stop coverage, and an observed candle close or a fully exposed subsequent interval for confirmed breach evidence. Treat an entry candle's low as unordered. Count exposure and excursions without inventing immediate protection or retroactive orders. Retain a fixed recent interval sample and aggregate statistics. Bespoke authoritative promotion of these strategies remains blocked.
+
+Execute evidenced opening exits before simulated intrabar exits, retaining the configured ambiguity policy when their timing is unresolved. A triggered managed stop stays marketable after partial execution and supersedes its competing target. Release working intraday IOC reservations when replay terminates before an eligible bar.
+
+Freeze the reference-selected investment universe at the replay-start as-of cutoff. Require complete matching membership and coverage from the linked repository snapshot for authoritative replay. The selection digest identifies the exact as-of records, while the archival snapshot identity identifies the reference release. Future revisions cannot rewrite membership selected at the earlier cutoff. Dynamic constituent reconstitution remains outside the fixed-universe contract.
+
+### ADR-048 — Stage News and Event Intelligence behind licensing and causal evidence
+
+Plan Phase 4A quantitative modeling, 4B authorized acquisition, 4C sentiment and event features, and 4D combined-model ablations. Use licensed news and official filings or announcements through governed source contracts. Preserve dated links between events, securities, sectors and macro entities. Keep revision evidence, deduplication and point-in-time availability explicit.
+
+Evaluate FinBERT and LLM-based extraction against simpler candidates under the same provenance and chronological controls. Store separate feature axes and configurable decay. Missing coverage and neutral observed sentiment carry separate statuses. Evaluate incremental benefit through comparable quantitative-only and sentiment-enhanced variants. Independent risk retains authority over event-driven exposure restrictions. The licensing and historical-availability investigation belongs alongside real-market and reference acquisition planning.

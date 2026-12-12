@@ -4,8 +4,15 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-> **Development checkpoint v0.5.0** — Owner-approved synthetic research through Phase 2E. QuantEdge includes offline performance analytics and verified replay evidence. The final integrated run covered 1,012,500 synthetic candles and the suite passed 171 tests.
-> Research mode remains the default. Written FYERS licensing clarification, external reference data and the real historical ingestion pilot remain pending.
+**v0.6.0 — Verified Synthetic Strategy Research Checkpoint.** Owner-approved through Phase 3D.3B for synthetic research. The integrated comparison reconciled seven strategies on a common seal with 1,012,500 minute candles per run.
+
+- The point-in-time feature engine provides causal alignment, technical indicators and deterministic market regimes.
+- Five active exploratory strategies cover opening-range breakout, VWAP trend following, statistical mean reversion, EMA swing trend following and relative-strength momentum. Buy-and-hold and cash-only provide passive controls.
+- Replay records bounded execution and protection diagnostics. Authoritative research requires complete as-of universe evidence tied to the dataset's reference snapshot.
+- The planned News and Event Intelligence Engine covers licensed news, official filings and point-in-time event features. Real-data permissions, reference evidence and the controlled pilot take precedence over substantive optimization.
+
+Provider-adjusted history is restricted to supported research uses and cannot supply raw execution prices. Verified calendars, lifecycle records, corporate actions and historical constituents are pending. Protection latency and OHLC ambiguity limit market realism. Research mode remains the default, FYERS paper and virtual trading use is prohibited, and live execution remains blocked. See [Progress](docs/PROGRESS.md) and the [Roadmap](docs/ROADMAP.md).
+
 
 ---
 

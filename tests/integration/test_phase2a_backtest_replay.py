@@ -854,7 +854,7 @@ def test_audit_authoritative_gates_source_identity_and_subsecond_availability(
                     coverage_to=d1,
                     is_complete=True,
                     source_id="verified_feed",
-                    ingestion_time_utc=now_ref,
+                    ingestion_time_utc=now_ref - timedelta(days=1),
                 ),
             ),
             governance_records=(auth_gov_policy,),
@@ -994,6 +994,24 @@ def test_audit_authoritative_gates_source_identity_and_subsecond_availability(
     )
     QualityReportStore(wh.config.warehouse_root).save_report(q_rep)
 
+    with pytest.raises(BacktestGovernanceError, match="requires as-of universe evidence"):
+        run_backtest_replay(
+            warehouse=wh,
+            config=auth_cfg,
+            strategy=strat,
+            registry=reg,
+            calendar=cal,
+            source_root=mock_repo,
+        )
+
+    from quantedge.backtesting.contracts import IndexUniverseSelection
+
+    selection = IndexUniverseSelection(
+        index_id="NSE:IDX:NIFTY50",
+        reference_snapshot_id=ref_snap.snapshot_id,
+        known_as_of_utc=start_utc,
+    )
+    auth_cfg = auth_cfg.model_copy(update={"universe_selection": selection})
     res = run_backtest_replay(
         warehouse=wh,
         config=auth_cfg,
@@ -1001,6 +1019,12 @@ def test_audit_authoritative_gates_source_identity_and_subsecond_availability(
         registry=reg,
         calendar=cal,
         source_root=mock_repo,
+        reference_repository=ref_repo,
+    )
+    assert res.manifest.universe_provenance.kind == "reference_as_of"
+    assert (
+        res.manifest.universe_provenance.reference_content_sha256
+        == ref_snap.content_fingerprint_sha256
     )
     assert res.manifest.source_identity == id_clean
     assert res.manifest.quality_report_ref is not None

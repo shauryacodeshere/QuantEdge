@@ -25,7 +25,10 @@ PRICE_SCALE = 10_000
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
 CANDLE_SCHEMA_VERSION = "1.0.0"
-SUPPORTED_CANDLE_SCHEMA_VERSIONS = frozenset({CANDLE_SCHEMA_VERSION})
+PROVIDER_ADJUSTED_CANDLE_SCHEMA_VERSION = "1.1.0"
+SUPPORTED_CANDLE_SCHEMA_VERSIONS = frozenset(
+    {CANDLE_SCHEMA_VERSION, PROVIDER_ADJUSTED_CANDLE_SCHEMA_VERSION}
+)
 _DECIMAL_WORK_PRECISION = 50
 
 
@@ -50,6 +53,7 @@ class AdjustmentStatus(StrEnum):
     RAW = "RAW"
     SPLIT_ADJUSTED = "SPLIT_ADJUSTED"
     TOTAL_RETURN = "TOTAL_RETURN"
+    PROVIDER_ADJUSTED = "PROVIDER_ADJUSTED"
     UNVERIFIED = "UNVERIFIED"
 
 
@@ -66,6 +70,8 @@ class DataQualityFlag(StrEnum):
     MISSING_EXPECTED_BARS = "MISSING_EXPECTED_BARS"
     MIXED_AVAILABILITY_SOURCE = "MIXED_AVAILABILITY_SOURCE"
     MIXED_DATA_SOURCE = "MIXED_DATA_SOURCE"
+    CLOSING_AUCTION_SESSION = "CLOSING_AUCTION_SESSION"
+    UNRESOLVED_CLOSING_AUCTION = "UNRESOLVED_CLOSING_AUCTION"
     POST_CLOSE_SESSION = "POST_CLOSE_SESSION"
     SPECIAL_SESSION_BAR = "SPECIAL_SESSION_BAR"
     UNKNOWN_SESSION_BAR = "UNKNOWN_SESSION_BAR"
@@ -383,10 +389,13 @@ def classify_candles_sessions(
     if calendar is None:
         return tuple(SessionClassification.UNKNOWN_SESSION for _ in range(candles.height))
     results: list[SessionClassification] = []
-    for open_dt, close_dt in zip(
-        candles["bar_open_time"].to_list(), candles["bar_close_time"].to_list(), strict=True
+    for instrument, open_dt, close_dt in zip(
+        candles["instrument_id"].to_list(),
+        candles["bar_open_time"].to_list(),
+        candles["bar_close_time"].to_list(),
+        strict=True,
     ):
-        results.append(calendar.classify_interval_utc(open_dt, close_dt))
+        results.append(calendar.classify_interval_utc(open_dt, close_dt, instrument_id=instrument))
     return tuple(results)
 
 
@@ -402,6 +411,7 @@ def filter_regular_session_candles(
         cls_val == SessionClassification.REGULAR_SESSION
         and DataQualityFlag.POST_CLOSE_SESSION.value not in row_flags
         and DataQualityFlag.UNKNOWN_SESSION_BAR.value not in row_flags
+        and DataQualityFlag.UNRESOLVED_CLOSING_AUCTION.value not in row_flags
         for cls_val, row_flags in zip(classifications, flags_col, strict=True)
     ]
     return candles.filter(pl.Series("_keep_regular", keep_mask, dtype=pl.Boolean))

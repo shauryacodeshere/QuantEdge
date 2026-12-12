@@ -32,6 +32,7 @@ from quantedge.backtesting.contracts import (
     validate_authoritative_accounting_policy,
     validate_authoritative_execution_policy,
 )
+from quantedge.backtesting.delivery import DeliveryOrderManager, validate_delivery_replay
 from quantedge.backtesting.exceptions import (
     BacktestConfigError,
     BacktestGovernanceError,
@@ -47,6 +48,7 @@ from quantedge.backtesting.fingerprints import (
     execution_digest,
     result_digest,
 )
+from quantedge.backtesting.intraday import IntradayOrderManager, validate_intraday_replay
 from quantedge.backtesting.orders import ExecutionReport, FillRecord
 from quantedge.backtesting.replay import (
     ReplayCounters,
@@ -55,9 +57,13 @@ from quantedge.backtesting.replay import (
     validate_replay_dataset_and_files,
 )
 from quantedge.backtesting.run_store import BacktestRunStore
+from quantedge.backtesting.universe import resolve_universe
 from quantedge.core import ExecutionMode
+from quantedge.features.contracts import FeatureSource
+from quantedge.features.engine import FeatureEngine
 from quantedge.market_data import (
     IST,
+    AdjustmentStatus,
     ExchangeCalendar,
     InstrumentNotFoundError,
     InstrumentRegistry,
@@ -84,7 +90,11 @@ from quantedge.portfolio import (
     UnsupportedCorporateActionError,
 )
 from quantedge.quality import READINESS_POLICY_VERSION, QualityReportStore, ResearchPurpose
-from quantedge.reference_data import CorporateActionLedger, CorporateActionRecord
+from quantedge.reference_data import (
+    CorporateActionLedger,
+    CorporateActionRecord,
+    ReferenceDataRepository,
+)
 from quantedge.storage import HistoricalWarehouse
 from quantedge.strategies import (
     ObservationBatch,
@@ -94,6 +104,8 @@ from quantedge.strategies import (
     StrategyError,
     TradingSignal,
 )
+from quantedge.strategies.delivery import ActiveDeliveryConfig, DeliveryStrategy, EmaSwingConfig
+from quantedge.strategies.intraday import IntradayStrategy, MeanReversionConfig
 
 
 @runtime_checkable
@@ -519,6 +531,7 @@ def run_backtest_replay(
     corporate_action_ledger: CorporateActionLedger | None = None,
     corporate_action_coverage: CorporateActionCoverage | None = None,
     settlement_calendar: SettlementCalendar | None = None,
+    reference_repository: ReferenceDataRepository | None = None,
     order_proposer: OrderIntentProposer | None = None,
     initial_positions: Mapping[str, int] | None = None,
     initial_position_prices: Mapping[str, Decimal] | None = None,
@@ -561,6 +574,41 @@ def run_backtest_replay(
         eff_exec_policy = SimulationExecutionPolicy()
     if eff_exec_policy is None and order_proposer is not None:
         eff_exec_policy = SimulationExecutionPolicy()
+
+    baseline = strategy if isinstance(strategy, IntradayStrategy) else None
+    if baseline is not None:
+        validate_intraday_replay(
+            baseline,
+            config,
+            eff_exec_policy,
+            eff_acct_policy,
+            eff_sizing_policy,
+            external_proposer=order_proposer is not None,
+            seeded=bool(initial_positions),
+        )
+
+    delivery_strategy = strategy if isinstance(strategy, DeliveryStrategy) else None
+    if delivery_strategy is not None:
+        validate_delivery_replay(
+            delivery_strategy,
+            config,
+            eff_exec_policy,
+            eff_acct_policy,
+            eff_sizing_policy,
+            settlement_calendar,
+            corporate_action_ledger,
+            corporate_action_coverage,
+            external_proposer=order_proposer is not None,
+            seeded=bool(initial_positions),
+        )
+
+    if (
+        eff_exec_policy is not None
+        and config.adjustment_status == AdjustmentStatus.PROVIDER_ADJUSTED
+    ):
+        raise BacktestGovernanceError(
+            "Provider-adjusted history cannot drive execution or accounting."
+        )
 
     if (
         execution_policy is not None
@@ -705,10 +753,52 @@ def run_backtest_replay(
                     "OHLC execution simulation during replay requires explicit "
                     "InstrumentRegistry and ExchangeCalendar."
                 )
-            simulator = OhlcExecutionSimulator(policy=eff_exec_policy, accountant=accountant)
+            simulator = OhlcExecutionSimulator(
+                policy=eff_exec_policy,
+                accountant=accountant,
+                allow_delivery_carry=delivery_strategy is not None,
+                audit_protection=baseline is not None
+                or (
+                    delivery_strategy is not None
+                    and isinstance(delivery_strategy.config, ActiveDeliveryConfig)
+                ),
+            )
             if accountant is None and initial_positions is not None:
                 for inst_id, qty in initial_positions.items():
                     simulator.seed_position(inst_id, qty)
+
+        intraday = None
+        if baseline is not None:
+            if simulator is None or accountant is None or registry is None or calendar is None:
+                raise BacktestConfigError(
+                    "Intraday replay requires simulator, accounting and reference data."
+                )
+            intraday = IntradayOrderManager(
+                simulator,
+                accountant,
+                registry,
+                calendar,
+                baseline.config.entry_minutes_from_open,
+                baseline.config.maximum_hold_minutes
+                if isinstance(baseline.config, MeanReversionConfig)
+                else None,
+            )
+
+        delivery = None
+        if delivery_strategy is not None:
+            if simulator is None or accountant is None or registry is None or calendar is None:
+                raise BacktestConfigError("Delivery replay requires execution and reference data.")
+            delivery_config = delivery_strategy.config
+            delivery = DeliveryOrderManager(
+                simulator,
+                accountant,
+                registry,
+                calendar,
+                delivery_config.max_holding_days
+                if isinstance(delivery_config, EmaSwingConfig)
+                else None,
+                delivery_config.instruments,
+            )
 
         actions_by_date: dict[date, list[CorporateActionRecord]] = {}
         if corporate_action_ledger is not None:
@@ -745,6 +835,69 @@ def run_backtest_replay(
             dataset_ref=dataset_ref,
             require_execution_readiness=(eff_acct_policy is not None),
         )
+
+        universe = None
+        if (
+            baseline is not None
+            or delivery_strategy is not None
+            or config.universe_selection is not None
+            or config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST
+        ):
+            investment_universe = (
+                delivery_strategy.config.instruments
+                if delivery_strategy
+                else (
+                    tuple(
+                        name
+                        for name in config.instrument_ids
+                        if registry is None
+                        or registry.get(name).instrument_type != InstrumentType.INDEX
+                    )
+                )
+            )
+            universe = resolve_universe(
+                config,
+                instruments=investment_universe,
+                snapshot_id=dataset_ref.reference_snapshot_id,
+                repository=reference_repository,
+                synthetic=eff_gov.contains_synthetic_reference_data
+                or config.run_mode == ResearchRunMode.SYNTHETIC_EXPLORATORY,
+            )
+
+        feature_engine: FeatureEngine | None = None
+        if config.features is not None:
+            if calendar is None:
+                raise BacktestConfigError("Features require a point-in-time exchange calendar.")
+            if any(spec.timeframe not in config.timeframes for spec in config.features.specs):
+                raise BacktestConfigError(
+                    "Feature timeframes must be included in replay timeframes."
+                )
+            if any(
+                spec.alignment is not None and spec.alignment.timeframe not in config.timeframes
+                for spec in config.features.specs
+            ):
+                raise BacktestConfigError("Feature dependency timeframes must be replayed.")
+            if any(
+                spec.adjustment_status != dataset_ref.adjustment_status
+                for spec in config.features.specs
+            ):
+                raise BacktestConfigError("Feature adjustment basis must match the replay dataset.")
+            feature_engine = FeatureEngine(
+                config=config.features,
+                calendar=calendar,
+                source=FeatureSource(
+                    dataset_id=dataset_ref.dataset_id,
+                    dataset_version=dataset_ref.dataset_version,
+                    snapshot_digest=dataset_ref.snapshot_digest,
+                    provider=dataset_ref.source,
+                    adjustment_status=dataset_ref.adjustment_status,
+                    input_policy_digest=config.config_digest(),
+                    implementation_digest=src_identity.combined_source_digest,
+                    instrument_ids=config.instrument_ids,
+                    start_time_utc=config.start_time_utc,
+                    end_time_utc=config.end_time_utc,
+                ),
+            )
 
         strategy.initialize(
             tracked_instruments=config.instrument_ids, warmup_bars=config.warmup_bars
@@ -791,6 +944,7 @@ def run_backtest_replay(
             config=config,
             calendar=calendar,
             counters=counters,
+            point_in_time_sessions=intraday is not None or delivery is not None,
         ):
             is_warmup = warmup_batches < config.warmup_bars
             dec_dt, exec_dt = clock.advance_to(
@@ -808,13 +962,18 @@ def run_backtest_replay(
             if next_action_date is not None:
                 check_action_crossings(dec_dt.astimezone(IST).date())
 
+            session = intraday.prepare(dec_dt) if intraday is not None else None
+            if delivery is not None:
+                delivery.prepare(dec_dt, batch.observations)
+            batch_fills: tuple[FillRecord, ...] = ()
             # Steps 2-5: Evaluate open orders, recognize fills, calc fees & apply atomic accounting.
             if simulator is not None and calendar is not None and registry is not None:
-                simulator.process_observation_batch(
+                batch_fills = simulator.process_observation_batch(
                     batch,
                     calendar=calendar,
                     registry=registry,
                     is_session_close=False,
+                    observed_intraday_only=intraday is not None or delivery is not None,
                 )
 
             if batch.observations:
@@ -844,6 +1003,7 @@ def run_backtest_replay(
                     )
                     for obs in batch.observations
                     if obs.timeframe == exec_tf
+                    and (delivery is None or delivery.is_latest_mark(obs))
                 ]
                 if quotes:
                     accountant.update_market_quotes(quotes)
@@ -914,6 +1074,15 @@ def run_backtest_replay(
                 is_warmup=is_warmup,
                 observations=batch.observations,
                 portfolio_snapshot=port_view,
+                intraday_view=intraday.reconcile(batch_fills, dec_dt, exec_dt)
+                if intraday is not None
+                else None,
+                delivery_view=delivery.reconcile(batch_fills, dec_dt, exec_dt)
+                if delivery is not None
+                else None,
+                feature_view=feature_engine.advance_view(batch)
+                if feature_engine is not None
+                else None,
             )
 
             if is_warmup:
@@ -962,6 +1131,12 @@ def run_backtest_replay(
                             reference_prices=latest_exec_prices,
                         )
 
+                if intraday is not None:
+                    intraday.submit(tuple(batch_signals), dec_dt, latest_exec_prices)
+
+                if delivery is not None:
+                    delivery.submit(tuple(batch_signals), dec_dt)
+
                 # Step 8b: Causal INTRADAY forced square-off trigger strictly before session close.
                 if (
                     accountant is not None
@@ -973,16 +1148,27 @@ def run_backtest_replay(
                     == IntradayEodPolicy.FORCE_LIQUIDATE_AT_ELIGIBLE_BAR
                 ):
                     tick_date = dec_dt.astimezone(IST).date()
-                    cov = calendar.describe_date(tick_date)
-                    if (
-                        cov.is_trading_day
-                        and cov.entry is not None
-                        and cov.entry.session is not None
-                    ):
-                        _, outer_close_utc = cov.entry.session.bounds_utc(tick_date)
-                        cutoff_utc = outer_close_utc - timedelta(
-                            minutes=eff_acct_policy.intraday_square_off_lead_minutes
-                        )
+                    liquidation_bounds = None
+                    if intraday is not None:
+                        if session is not None:
+                            liquidation_bounds = session.liquidation_cutoff, session.closing
+                    else:
+                        cov = calendar.describe_date(tick_date)
+                        if (
+                            cov.is_trading_day
+                            and cov.entry is not None
+                            and cov.entry.session is not None
+                        ):
+                            _, closing = cov.entry.session.bounds_utc(tick_date)
+                            liquidation_bounds = (
+                                closing
+                                - timedelta(
+                                    minutes=eff_acct_policy.intraday_square_off_lead_minutes
+                                ),
+                                closing,
+                            )
+                    if liquidation_bounds is not None:
+                        cutoff_utc, outer_close_utc = liquidation_bounds
                         if cutoff_utc <= dec_dt < outer_close_utc:
                             for held_pos in accountant.position_ledger.open_positions():
                                 if (
@@ -1047,6 +1233,12 @@ def run_backtest_replay(
                                     )
 
         check_action_crossings(config.end_time_utc.astimezone(IST).date())
+        if intraday is not None and last_tick_utc is not None:
+            intraday.finalize(last_tick_utc)
+        if delivery is not None and delivery_strategy is not None and last_tick_utc is not None:
+            delivery.finalize(
+                config.end_time_utc, last_tick_utc, delivery_strategy.config.close_max_age_seconds
+            )
         if simulator is not None and last_bar_close_utc is not None:
             simulator.expire_day_orders(
                 session_close_utc=last_bar_close_utc,
@@ -1096,7 +1288,9 @@ def run_backtest_replay(
         exec_policy_digest: str | None = None
         exec_fingerprint: str | None = None
         if simulator is not None and eff_exec_policy is not None:
-            exec_report = simulator.build_report()
+            exec_report = simulator.build_report(
+                observed_through_utc=last_tick_utc or config.end_time_utc
+            )
             exec_policy_digest = eff_exec_policy.policy_digest()
             exec_fingerprint = execution_digest(exec_report, exec_policy_digest)
 
@@ -1147,6 +1341,8 @@ def run_backtest_replay(
             seed=config.seed,
             code_revision=resolved_code_rev,
             source_identity=src_identity,
+            feature_manifest=feature_engine.manifest if feature_engine is not None else None,
+            universe_provenance=universe,
         )
 
         replay_state = ReplayStateSnapshot(

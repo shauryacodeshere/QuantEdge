@@ -432,12 +432,16 @@ def test_instrument_lifecycle_events_suspension_vs_delisting_and_merger() -> Non
 def test_repository_governance_snapshots_conflicts_and_offline_cli(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Default external governance flags strictly False / UNVERIFIED
+    # FYERS has scoped written evidence. Other defaults remain unverified.
     policies = default_external_source_governance()
     checklist = default_source_acquisition_checklist()
     assert len(policies) == 5
     assert len(checklist) == 5
-    for p in policies:
+    fyers, *other_policies = policies
+    assert fyers.verification_status == VerificationStatus.PARTIALLY_VERIFIED
+    assert fyers.is_permission_granted("local_storage_approved")
+    assert not fyers.is_permission_granted("cloud_storage_approved")
+    for p in other_policies:
         assert p.verification_status == VerificationStatus.UNVERIFIED
         assert p.is_permission_granted("historical_retrieval_approved") is False
         assert p.is_permission_granted("local_storage_approved") is False

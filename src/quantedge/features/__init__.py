@@ -1,10 +1,57 @@
-"""Point-in-time feature engineering and multi-timeframe transformations.
+"""Provider-independent features over point-in-time observations."""
 
-Responsibilities (Phase 2+):
-- Compute leakage-free technical, statistical, cross-sectional, and derivatives features
-  (e.g., rolling volatility, open interest, implied volatility, Greeks) using Polars/NumPy.
+from quantedge.features.contracts import (
+    AlignmentSpec,
+    FeatureConfig,
+    FeatureKind,
+    FeatureManifest,
+    FeatureSource,
+    FeatureSpec,
+    FeatureStatus,
+    FeatureValue,
+    OHLCFeatureObservation,
+    OpeningGapEvidence,
+    VolumeFeatureObservation,
+    regime_id,
+)
+from quantedge.features.engine import FeatureEngine, compute_history, compute_views
+from quantedge.features.output import FEATURE_SCHEMA, FeatureView, feature_frame
+from quantedge.features.regime_contracts import (
+    Evidence,
+    EvidenceQuality,
+    RegimeObservation,
+    RegimeScope,
+    RegimeSpec,
+    TrendDirection,
+    TrendStrength,
+    VolatilityRegime,
+)
 
-Dependency boundaries:
-- Depends on `core` and `market_data`.
-- Must NOT access future availability timestamps, live broker APIs, or execution state.
-"""
+__all__ = [
+    "FEATURE_SCHEMA",
+    "AlignmentSpec",
+    "Evidence",
+    "EvidenceQuality",
+    "FeatureConfig",
+    "FeatureEngine",
+    "FeatureKind",
+    "FeatureManifest",
+    "FeatureSource",
+    "FeatureSpec",
+    "FeatureStatus",
+    "FeatureValue",
+    "FeatureView",
+    "OHLCFeatureObservation",
+    "OpeningGapEvidence",
+    "RegimeObservation",
+    "RegimeScope",
+    "RegimeSpec",
+    "TrendDirection",
+    "TrendStrength",
+    "VolatilityRegime",
+    "VolumeFeatureObservation",
+    "compute_history",
+    "compute_views",
+    "feature_frame",
+    "regime_id",
+]
