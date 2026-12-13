@@ -496,3 +496,37 @@ Freeze the reference-selected investment universe at the replay-start as-of cuto
 Plan Phase 4A quantitative modeling, 4B authorized acquisition, 4C sentiment and event features, and 4D combined-model ablations. Use licensed news and official filings or announcements through governed source contracts. Preserve dated links between events, securities, sectors and macro entities. Keep revision evidence, deduplication and point-in-time availability explicit.
 
 Evaluate FinBERT and LLM-based extraction against simpler candidates under the same provenance and chronological controls. Store separate feature axes and configurable decay. Missing coverage and neutral observed sentiment carry separate statuses. Evaluate incremental benefit through comparable quantitative-only and sentiment-enhanced variants. Independent risk retains authority over event-driven exposure restrictions. The licensing and historical-availability investigation belongs alongside real-market and reference acquisition planning.
+
+### ADR-049 — Sequential, pinned research experiments
+
+Keep search orchestration offline and reuse replay and analytics as the authorities for execution, cost and market-data governance. Pin comparable inputs and create a strategy via the supplied validated config for each replay. Keep SQLite limited to experiment and trial metadata, attempts and artifact references. Use a local kernel lock and transactional claims to recover interruption without allowing overlapping workers. A changed source or evidence set requires a new experiment.
+
+Drawdown comparisons use positive magnitude. Hard constraints reject missing or invalid metrics. Pareto dominance requires at least one strictly better objective and no worse objective among the configured directions. Retain ties and sort each non-dominated front by trial ID. This phase verifies infrastructure on synthetic fixtures. Holdout orchestration, real-data acquisition and substantive parameter optimization remain separate work.
+
+#### Phase 3E.1 verification follow-up
+
+The synthetic CLI uses the existing registry, replay and analytics APIs. It accepts pinned EMA experiment bundles and sealed synthetic inputs with explicit bounds. Resume reuses a replay once its run ID is durable. The budgeted search uses bounded lookahead to distinguish known exhaustion from an unknown constrained tail. Existing identities and result verification rules continue to apply. Automatic orphan discovery and uniform random subset sampling are mandatory review items before large-scale real-data optimization.
+
+The FYERS follow-up remains scoped to the written use and plan. Prime history retention cannot satisfy an aggregate archival gate. Keep direct cross-broker use denied and derived-model use unresolved. Treat new downloads as potentially revised snapshots and preserve earlier snapshots and manifests.
+
+### ADR-050 — Independent chronological folds and frozen selections
+
+Use the existing replay, accounting, analytics and trial registry for every fold. Freeze calendar evidence as known before the horizon and derive training and testing windows in trading sessions. Score only candidates whose training replay has complete causal session-close evidence. Use ordered objectives on the Pareto front, then canonical searched parameters for ties. Persist that decision before test execution and keep test metrics separate.
+
+Reset cash, strategy and portfolio state for each training candidate and each test. Preserve observed terminal marks and order state and let replay perform its normal cancellation and expiry. The next fold inherits neither holdings nor orders. Aggregate a complete contiguous test sequence by chaining independently capital-normalized equity paths. Withhold the combined path when a fold fails or coverage is discontinuous. Defer eventful corporate-action datasets, benchmark inputs, authoritative evaluation and additional CLI strategy bundles beyond the synthetic checkpoint.
+
+### ADR-051 — Session-close observations and physically separate labels
+
+Sample daily decision rows at pinned exchange session closes. Reuse the existing causal feature engine and its benchmark alignment. Use the latest eligible reading by nominal close, subject to availability, age and session rules. Keep missing values as explicit nulls or exclude the observation. The feature artifact and its identity columns do not contain targets.
+
+Label with the observed decision close as a theoretical reference. Read forward daily candles by expected trading-session slots. Resolve gap-through barriers at the next observed open and preserve ambiguous same-candle touches as exclusions. Wait only for the configured number of additional sessions for delayed candle evidence. Truncate the evidence available to each partition at that partition's close and redact outcomes that cannot be resolved within it. Development readers open only the selected artifact, and holdout data have no development reader. This is local workflow isolation. Raw filesystem access is governed separately.
+
+### ADR-052 — Bounded offline candidate training
+
+Use scikit-learn pipelines for dummy, regularized linear and histogram-boosted baselines. Use one native math thread, explicit seeds and bounded transformed dimensions. Fix candidate budgets ahead of training. Select the best reliable validation metric with lexical candidate-name tie-breaking. Freeze the winning pipeline before reading test rows. Disable histogram internal early stopping and avoid refitting on training plus validation. Keep pickle verification byte-only and reserve model loading for a separate reviewed contract.
+
+### ADR-053 — Owner-attested local model loading
+
+Keep the existing Phase 4A.1B pickle compatibility for bounded synthetic research. The operator must place their own local training output in the registry's fixed training directory and attest its model hash and origin before registration. The registry verifies the training manifests, dataset and partition provenance, exact package versions, recorded runtime and canonical SHA-256 paths. Owner-write restrictions and no-follow reads prohibit staged symlinks and shared writable artifacts. Prediction rechecks the pinned bytes and eligible lifecycle state. The restricted loader allows reviewed globals and only the expected estimator class. The loaded pipeline is checked against the registered preprocessing evidence.
+
+The allowlist is defense in depth. Pickle remains capable of executing code through allowed reducers. Checksums establish consistency with the operator's pinned bytes. They do not authenticate authorship. Trust the operator, same-user filesystem and Python environment, the training process, and the out-of-band checksum. Never attest downloaded, shared, transformed or unknown pickles. CLI paths select registry identities, and there is no raw-file pickle loader. Historical artifacts carry no authenticated training-machine or creation-time attestation. Creation can be recorded explicitly, and the operator must confirm legacy environment compatibility. A non-executable interchange format remains open.

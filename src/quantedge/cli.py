@@ -528,6 +528,57 @@ def _build_parser() -> argparse.ArgumentParser:
 
     for suffix in ("validate-config", "evaluate-run", "inspect-report", "diagnostics"):
         register(subparsers.add_parser("analytics-" + suffix))
+    from quantedge.research.cli import register as register_experiment
+
+    for action in ("plan", "run", "status", "resume", "results"):
+        command = "experiment-" + action
+        register_experiment(
+            subparsers.add_parser(command, help=f"{action.title()} a synthetic experiment."), action
+        )
+    from quantedge.research.walk_cli import register as register_walk
+
+    for action in ("plan", "run", "status", "resume", "results"):
+        register_walk(
+            subparsers.add_parser(
+                f"walk-forward-{action}", help=f"{action.title()} synthetic folds."
+            ),
+            action,
+        )
+    from quantedge.research.ml_dataset.cli import register as register_ml_dataset
+
+    for action in ("plan", "build", "inspect", "report", "verify"):
+        register_ml_dataset(
+            subparsers.add_parser(
+                f"ml-dataset-{action}", help=f"{action.title()} synthetic ML datasets."
+            ),
+            action,
+        )
+    from quantedge.research.ml_training.cli import register as register_ml_training
+
+    for action in ("plan", "run", "inspect", "verify"):
+        register_ml_training(
+            subparsers.add_parser(
+                f"ml-training-{action}", help=f"{action.title()} synthetic training."
+            ),
+            action,
+        )
+    from quantedge.research.model_registry.cli import register as register_model
+
+    for action in (
+        "register",
+        "list",
+        "inspect",
+        "verify",
+        "retire",
+        "reject",
+        "predict",
+        "prediction-inspect",
+        "prediction-verify",
+    ):
+        register_model(
+            subparsers.add_parser(f"ml-model-{action}", help=f"{action.title()} research models."),
+            action,
+        )
     return parser
 
 
@@ -584,7 +635,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-3d3b-verified-synthetic-strategy-research",
+        "phase": "phase-4a1-verified-synthetic-ml-research",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2741,6 +2792,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    if args.command.startswith("ml-model-"):
+        from quantedge.research.model_registry.cli import dispatch as dispatch_model
+
+        return dispatch_model(args)
+    if args.command.startswith("ml-training-"):
+        from quantedge.research.ml_training.cli import dispatch as dispatch_ml_training
+
+        return dispatch_ml_training(args)
+    if args.command.startswith("ml-dataset-"):
+        from quantedge.research.ml_dataset.cli import dispatch as dispatch_ml_dataset
+
+        return dispatch_ml_dataset(args)
+    if args.command.startswith("walk-forward-"):
+        from quantedge.research.walk_cli import dispatch as dispatch_walk
+
+        return dispatch_walk(args)
+    if args.command.startswith("experiment-"):
+        from quantedge.research.cli import dispatch as dispatch_experiment
+
+        return dispatch_experiment(args)
     if args.command.startswith("analytics-"):
         from quantedge.analytics.cli import dispatch
 

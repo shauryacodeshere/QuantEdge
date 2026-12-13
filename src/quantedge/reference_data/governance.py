@@ -13,6 +13,7 @@ from quantedge.reference_data.contracts import (
 )
 
 FYERS_WRITTEN_REFERENCE = "FYERS support, Rupesh Kumar Jha, 2026-12-11 (owner supplied)"
+FYERS_FOLLOWUP_REFERENCE = "FYERS written follow-up (owner supplied, response date unspecified)"
 FYERS_WRITTEN_DATE = date(2026, 12, 11)
 
 
@@ -23,7 +24,8 @@ def fyers_confirmed_governance() -> SourceGovernanceRecord:
         (
             "PERSONAL_BACKTESTING_AND_ML",
             "CONFIRMED",
-            "Offline backtesting and statistical/ML development for own trading and investing.",
+            "Personal offline backtesting and historical statistical/ML research, "
+            "subject to API terms.",
         ),
         (
             "SEPARATE_ACTIVATION_REQUIRED",
@@ -50,8 +52,9 @@ def fyers_confirmed_governance() -> SourceGovernanceRecord:
         ("PRIVATE_CLOUD_STORAGE", "UNRESOLVED", "Private VPS storage remains unresolved."),
         (
             "RETENTION_POST_SUBSCRIPTION_EXPIRY",
-            "UNRESOLVED",
-            "Post-subscription retention remains unresolved.",
+            "CONFIRMED",
+            "Prime history may be retained after expiry for personal offline research and "
+            "backtesting, subject to API terms.",
         ),
         (
             "CORPORATE_ACTION_ADJUSTMENT_METHOD",
@@ -60,15 +63,24 @@ def fyers_confirmed_governance() -> SourceGovernanceRecord:
         ),
         (
             "RETROSPECTIVE_REVISIONS",
-            "UNRESOLVED",
-            "Provider revision and restatement behavior remain unresolved.",
+            "CONFIRMED",
+            "Historical equity prices and volumes may be retrospectively revised.",
         ),
         (
             "REALTIME_PAPER_RESTRICTION_SCOPE",
-            "UNRESOLVED",
-            "Scope of the real-time paper-trading restriction remains unresolved.",
+            "DENIED",
+            "Private real-time simulated execution and forward-testing fall under the paper ban.",
         ),
-        ("CROSS_BROKER_SIGNALS", "UNRESOLVED", "Cross-broker signal usage remains unresolved."),
+        (
+            "CROSS_BROKER_SIGNALS",
+            "DENIED",
+            "Using FYERS data to facilitate trading through another broker is prohibited.",
+        ),
+        (
+            "CROSS_BROKER_DERIVED_MODELS",
+            "UNRESOLVED",
+            "Cross-broker usage of derived models has not been confirmed.",
+        ),
     )
     return SourceGovernanceRecord(
         schema_version="1.1.0",
@@ -78,7 +90,7 @@ def fyers_confirmed_governance() -> SourceGovernanceRecord:
         local_storage_approved=True,
         derived_research_approved=True,
         written_response_date=FYERS_WRITTEN_DATE,
-        permission_evidence=(FYERS_WRITTEN_REFERENCE,),
+        permission_evidence=(FYERS_WRITTEN_REFERENCE, FYERS_FOLLOWUP_REFERENCE),
         provider_findings=tuple(
             ProviderGovernanceFinding(
                 topic=topic, status=ProviderFindingStatus(status), summary=summary
@@ -87,7 +99,8 @@ def fyers_confirmed_governance() -> SourceGovernanceRecord:
         ),
         applicable_restrictions=(
             "Individual personal research only.",
-            "Paper and virtual trading prohibited.",
+            "Paper and virtual trading prohibited, including private real-time forward-testing.",
+            "Use of FYERS data to facilitate trading through another broker prohibited.",
         ),
     )
 
@@ -214,10 +227,10 @@ def default_source_acquisition_checklist() -> tuple[SourceAcquisitionChecklistIt
                 "FYERS API terms, local retention, cloud archival, and adjustment clarification"
             ),
             required_information=(
-                "Scope of real-time paper restriction and cross-broker signals.",
-                "Retention obligations if Standard/Prime subscription lapses or terminates.",
+                "Whether cross-broker use of derived models is permitted.",
+                "Standard retention terms and exact Prime API conditions.",
                 "Whether cloud VPS storage for single-owner automated trading is permitted.",
-                "Exact adjustments, revision behavior and historical CAS eligibility evidence.",
+                "Exact adjustment methodology, revision timing and historical CAS eligibility.",
             ),
             official_source_verification_needed=True,
             written_vendor_clarification_needed=True,
@@ -238,7 +251,7 @@ def prioritized_acquisition_roadmap() -> dict[str, tuple[dict[str, str], ...]]:
                 "priority": "P0",
                 "item_id": "CHK-FYERS-01",
                 "requirement": (
-                    "Resolve retention, VPS and cross-broker scope. Acquire dated "
+                    "Resolve VPS and derived-model scope. Acquire dated "
                     "CAS eligibility and independent raw-price evidence."
                 ),
             },

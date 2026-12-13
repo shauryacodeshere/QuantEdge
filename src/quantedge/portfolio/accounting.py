@@ -835,7 +835,9 @@ class PortfolioAccountant:
             f"{trading_date.isoformat()}; synthetic close fills are forbidden."
         )
 
-    def value_portfolio(self, *, as_of_utc: datetime) -> PortfolioEquitySnapshot:
+    def value_portfolio(
+        self, *, as_of_utc: datetime, record: bool = True
+    ) -> PortfolioEquitySnapshot:
         """Compute causal MTM portfolio equity using latest eligible prices `<= as_of_utc`."""
         ts = _require_utc(as_of_utc, "as_of_utc")
         open_pos = self._positions.open_positions()
@@ -930,11 +932,12 @@ class PortfolioAccountant:
             unvalued_instrument_ids=tuple(sorted(unvalued_ids)),
             valuation_complete=val_complete,
         )
-        self._equity_snapshots.append(snap)
-        self._equity_stream.append(snap)
-        self._equity_snapshot_count += 1
-        self._equity_hasher.update(canonical_equity_snapshot_bytes(snap))
-        self._latest_snapshot = snap
+        if record:
+            self._equity_snapshots.append(snap)
+            self._equity_stream.append(snap)
+            self._equity_snapshot_count += 1
+            self._equity_hasher.update(canonical_equity_snapshot_bytes(snap))
+            self._latest_snapshot = snap
         return snap
 
     def compute_sized_quantity(

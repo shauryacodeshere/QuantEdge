@@ -40,9 +40,11 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 
 - **Phase 3D.3B (owner-approved synthetic research checkpoint, v0.6.0)** — Verified seven-strategy replay, analytics and execution diagnostics on a common synthetic snapshot.
 
+- **Phase 3E.1** — Offline experiment tracking, discrete search, resumable sequential replay and Pareto evaluation. Synthetic infrastructure validation precedes any substantive optimization.
+
 ## Next priority: Real-data permissions, reference evidence and controlled pilot
 
-- Close Phase 1C.5B and 1C.5C before substantive strategy optimization. Obtain the remaining written FYERS usage and retention clarifications. Identify an authorized raw historical execution-price source and a separately authorized paper-trading data source. Keep provider-adjusted OHLCV limited to research purposes supported by its adjustment and revision evidence.
+- Close Phase 1C.5B and 1C.5C before substantive strategy optimization. Resolve private VPS permission, derived-model use across brokers, and remaining retention scope. Upstox and NSE enquiries remain pending. Identify an authorized raw historical execution-price source and a separately authorized paper-trading data source. Keep provider-adjusted OHLCV limited to research purposes supported by its adjustment and revision evidence.
 - Acquire verified exchange calendars and amendments, instrument lifecycle histories, corporate actions and historical constituents. Bind them to point-in-time reference snapshots and validate completeness, availability and licensing. Run the bounded real-data pilot only after its existing owner and operational gates, then reconcile coverage, causal availability and replay eligibility.
 - Investigate licensed historical and real-time news, official announcements and revision coverage alongside the market-data dependency review. Record rights and archive limitations before any acquisition. Resolve whether available execution evidence can substantiate protection latency, gaps, intrabar ordering and fill assumptions.
 
@@ -69,3 +71,16 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 ## Phase 8: Web Dashboard, Operational Database & Conditional Live Deployment
 - Add PostgreSQL operational persistence, FastAPI backend (`api`), React + TypeScript private dashboard (`dashboard`), and Docker deployment configs (`deployment`).
 - **Conditional Live Gate:** Only after owner approval of risk thresholds, successful paper-trading validation, and full reconciliation/kill-switch verification may `live` mode be unlocked with micro-capital staging.
+
+Phase 3F.1 provides exploratory synthetic walk-forward validation. Phase 3E.2 real-data optimization and Phase 3F.2 authoritative out-of-sample evaluation remain pending. Their prerequisites include real-data licensing and acquisition, point-in-time reference data, protection latency and execution realism, and review of uniform random subset sampling and orphaned experiment artifact reconciliation.
+
+#### Phase 4A quantitative modeling sequence
+
+- **4A.1A** — Point-in-time ML datasets and financial labels.
+- **4A.1B** — Preprocessing, training and evaluation infrastructure fitted on permitted training data.
+- **4A.1C** — Model registry and inference contracts.
+- **4A.2** — Quantitative ML research on approved real data after data governance, reference coverage, execution realism and research-validation prerequisites are met.
+
+Phase 4A.1B adds bounded synthetic preprocessing, training and evaluation. Intraday ML datasets, corporate-action handling, execution-aware targets, approved real-data acquisition, ML walk-forward, probability calibration, registry and inference, stronger holdout access controls and replay-based financial evaluation remain pending.
+
+Phase 4A.1C adds the synthetic research registry and point-in-time test inference. Approved real data, intraday and corporate-action-aware datasets, execution-aware labels, ML walk-forward, calibration, stronger holdout controls, monitoring and retraining, replay-based financial evaluation, news and sentiment integration, and independent risk controls remain pending.

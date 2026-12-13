@@ -286,3 +286,23 @@ Delivery plugins consume daily features, observed session clocks and a read-only
 Authorized provider adapters will admit licensed news and official filings or announcements to governed storage. A provider-independent normalization layer will retain source identity, document hashes, observed availability and revision history subject to retention rights. Derived research components will resolve dated entity links, identify duplicate coverage and classify stock, sector and macro events. Extraction and scoring will publish immutable results and provenance, with rule-based methods, FinBERT and LLM-based extraction eligible for evaluation.
 
 The point-in-time feature layer will join events using their observed availability and latest eligible revision. It will expose coverage and quality alongside signals so uncovered intervals remain distinct from measured neutral sentiment. Experiment artifacts will bind market and news snapshots, dated reference mappings, extraction and feature versions, and decay configuration. Quantitative-only and sentiment-enhanced variants will share the same replay and analytical contracts. Independent risk will evaluate observable event restrictions without granting the event pipeline or model an order route or authority to alter risk limits.
+
+### Phase 3E.1 experiment orchestration
+
+Research enumerates trial configurations and coordinates independent replay invocations and analytics through public interfaces. A local SQLite registry stores the pinned evidence, bounded trial budget, attempts and artifact references. Replay and analytics own large artifacts and their integrity checks. The research runner has no paper or live execution route.
+
+### Phase 3F.1 walk-forward validation
+
+The research layer plans folds on a pinned point-in-time exchange calendar. It delegates each window to the existing experiment runner and persists the ordered objective policy and selected full configuration before starting the independent test trial. The walk lock protects orchestration while the existing trial lock protects replay claims. SQLite holds specs, fold attempts, frozen selections and references. Run and analytics stores retain the large evidence. Combined analysis streams verified equity histories.
+
+### Phase 4A.1A point-in-time ML datasets
+
+Offline research streams sealed observations through the existing causal feature engine. It samples observed trading-session closes and computes future-dependent targets in a separate bounded buffer. Feature artifacts carry ordered values, validity and availability evidence. Label artifacts and development readers are partition-scoped. Live strategy contexts can access the existing feature views but have no label API.
+
+### Phase 4A.1B synthetic model training
+
+Offline research joins the requested target to verified features within each development partition. Each candidate fits a scikit-learn pipeline on eligible training rows and uses validation for selection. The winner and its fitted bytes are frozen before test access. The trainer exposes neither holdout readers nor model loading or execution integration.
+
+### Phase 4A.1C research model registry
+
+The offline research layer registers Phase 4A.1B artifacts by identity in a local SQLite registry with append-only lifecycle history. The predictor loads only registered research models and reads bounded test feature Parquet batches. It never opens a label artifact or a holdout partition. The registered pipeline stays frozen and the output is a separate checksummed research artifact. Strategy contexts and execution have no registry integration.

@@ -71,7 +71,6 @@ from quantedge.reference_data import (
     SourceGovernanceRecord,
     build_synthetic_reference_fixture_bundle,
 )
-from quantedge.reference_data.contracts import ProviderFindingStatus
 from quantedge.storage import (
     CompactionOutcome,
     CompactionPolicyConfig,
@@ -117,11 +116,7 @@ def map_fyers_checklist_to_governance(
 
     def _is_ok(key: FyersGovernancePermissionKey) -> bool:
         item = by_key.get(key)
-        return (
-            item is not None
-            and item.verified
-            and item.finding_status != ProviderFindingStatus.DENIED
-        )
+        return item is not None and item.supports_operational_approval
 
     local_ok = _is_ok(FyersGovernancePermissionKey.LOCAL_HISTORICAL_STORAGE)
     retention_ok = _is_ok(FyersGovernancePermissionKey.RETENTION_POST_SUBSCRIPTION_EXPIRY)

@@ -23,10 +23,10 @@ def test_cli_version_outputs_json(capsys: pytest.CaptureFixture[str]) -> None:
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["name"] == "quantedge"
-    assert payload["version"] == "0.6.0"
+    assert payload["version"] == "0.7.0"
     assert payload["version"] == __version__
-    assert importlib.metadata.version("quantedge") == "0.6.0"
-    assert payload["phase"] == "phase-3d3b-verified-synthetic-strategy-research"
+    assert importlib.metadata.version("quantedge") == "0.7.0"
+    assert payload["phase"] == "phase-4a1-verified-synthetic-ml-research"
 
 
 @pytest.mark.unit
@@ -46,7 +46,7 @@ def test_cli_health_check_succeeds_without_broker_contact(
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert payload["status"] == "ok"
-    assert payload["version"] == "0.6.0"
+    assert payload["version"] == "0.7.0"
     assert payload["settings"]["execution_mode"] == "research"
     assert payload["checks"]["broker_connectivity_checked"] is False
     assert payload["checks"]["market_data_verified"] is False

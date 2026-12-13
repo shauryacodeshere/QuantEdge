@@ -278,3 +278,45 @@ Use one sealed synthetic market snapshot per scale, with identical capital, repl
 Comparison outputs preserve native metric statuses, reasons and warnings. Net return uses terminal equity and gross return adds recognized charges back through gross trading P&L. Closed episode statistics describe completed episodes. Open exposures, unsettled balances, two-sided turnover and simulator diagnostics remain visible. Protection measurements use the existing Phase 3D.3A evidence rules. Correct OHLC execution ordering and ledger reconciliation establish deterministic simulator behavior. Market realism still depends on observed intrabar timing, available liquidity, exchange/broker behavior and authorized execution-quality data.
 
 Future news research will compare quantitative-only and sentiment-enhanced variants with the same dates, eligibility and costs. Report a common-coverage ablation and a deployment-coverage result to expose the effect of missing news. Freeze label definitions, event availability, extraction and decay before untouched holdout evaluation. Separate observed neutral sentiment from no qualifying article or an uncovered source interval.
+
+### Phase 3E.1 experiment interpretation
+
+Use a pinned replay configuration, a shared registered feature set covering all trial configurations, and a fresh strategy instance per trial. Treat the registry as an audit of search exposure, including failed attempts and objective rejections. Valid analytics metrics drive hard constraints and Pareto evaluation. Unavailable metrics fail the relevant constraint or objective. An exploratory non-dominated front remains in-sample evidence. This infrastructure does not establish an untouched holdout or authorize tuning against one.
+
+For a prepared synthetic EMA bundle, use the offline experiment commands from the checkout that produced its source identity.
+
+```sh
+uv run --offline --locked quantedge experiment-plan --bundle bundle.json
+uv run --offline --locked quantedge experiment-run --bundle bundle.json --registry trials.sqlite --warehouse warehouse
+uv run --offline --locked quantedge experiment-status --bundle bundle.json --registry trials.sqlite
+uv run --offline --locked quantedge experiment-resume --bundle bundle.json --registry trials.sqlite --warehouse warehouse
+uv run --offline --locked quantedge experiment-results --bundle bundle.json --registry trials.sqlite --warehouse warehouse
+```
+
+Pass `--trial-id` to status for individual trial evidence. A restart can reuse a verified replay whose ID reached SQLite. A replay orphaned before that write can require another attempt. Before large-scale real-data optimization, review orphan discovery and whether uniform subsets are required instead of the seeded traversal.
+
+### Phase 3F.1 chronological evaluation
+
+Rolling training windows advance by the configured step. Expanding windows retain the original first session. The separation gap excludes its sessions from training evaluation. Test warm-up can read immediately preceding sessions, including the gap, only after parameter selection has been persisted. Training starts flat at its first session and has no additional pre-window warm-up. Purging keeps only observations whose outcomes are available by the inclusive training close. Strictly forward-only training uses no post-evaluation embargo. A later fold may train on earlier completed test periods under its own chronology.
+
+A replay values terminal holdings at the verified observed close. It creates no synthetic liquidation fill and carries no exposure or order into the next independent test. Pending orders follow existing cancellation and expiry rules. The test begins with fresh capital and records only evaluation equity. Fold costs and closed trades come from the existing analytics definitions. Combined return compounds fold growth, and combined drawdown uses the running peak over the streamed normalized path. Combined risk ratios are unavailable and each fold retains its metric status and warnings.
+
+The initial CLI accepts a bounded synthetic EMA bundle with an observed calendar and full synthetic no-corporate-action coverage. Bundle preparation and command examples are exercised by the integration fixture. Use `walk-forward-plan`, `walk-forward-run`, `walk-forward-status`, `walk-forward-resume` and `walk-forward-results`. Use `--bundle` for every command, `--registry` for all except planning, and `--warehouse` for run, resume and results. Status accepts `--fold-id`.
+
+### Phase 4A.1A financial labels and temporal partitions
+
+A candidate decision uses the calendar session close. The entry reference is that session's observed daily close, available by the decision itself. Later arrivals may support future labels within the configured lag, but cannot rewrite earlier features or supply an earlier decision close. Other timeframes and benchmark and regime features retain their originating methodology and effective availability. Features can keep explicit nulls or exclude rows. No imputation, scaling or selection is fitted.
+
+Fixed-horizon return is future close divided by the entry reference minus one. Binary labels are positive strictly above the configured threshold. Three-class labels are bullish strictly above the upper threshold, bearish strictly below the lower threshold, and neutral at both boundaries and between them. A triple barrier uses fixed return fractions around the decision price. A gap through a barrier resolves at the observed open. A single intrabar touch uses the barrier reference and records the candle close as its outcome timestamp because exact touch time is unknown. A candle touching both barriers after an opening inside the range is ambiguous. A full horizon with no touch resolves at its final close. The first unavailable or invalid required candle prevents looking past it. Overnight moves within the next trading session contribute to the theoretical label and do not imply executable fills or post-cost returns.
+
+Use disjoint train, validation and test session windows, with optional final holdout and explicit gaps. Instruments sharing a decision timestamp share its partition. Features may use past observations across a separation gap. Targets cannot use outcomes or availability after their partition closes. Purged targets are redacted before persistence. The development training reader returns eligible training labels only, and normal reporting exposes no holdout label distributions. The holdout partition is reserved for later authorized evaluation.
+
+### Phase 4A.1B baseline evaluation
+
+Join only the requested label's eligible rows. Reject missing rows or fit median numeric and most-frequent categorical imputation exclusively on training. Optional standard scaling uses a unit scale for constant features. One-hot vocabulary is learned in training, with explicit reject or all-zero handling of unknown categories. Class-balanced weights are fitted by supported classifiers using training labels.
+
+Select once on the chronological validation partition. Regression reports MAE, RMSE, R-squared and directional sign accuracy. Classification reports accuracy, balanced accuracy, macro precision, recall and F1, class support, confusion, ROC-AUC, log loss and binary Brier score. Columns follow the fitted sorted classes. Multiclass AUC uses macro one-vs-rest. Low sample or class support is unreliable and undefined metrics stay null. These checks measure coverage and do not establish statistical independence or executable trading value. Probability calibration requires separate chronological evidence.
+
+### Phase 4A.1C historical inference
+
+A validation-selected model becomes eligible only after its training and validation cutoffs and at or after its explicitly simulated availability. Actual file creation and registry time do not imply historical usability. The synthetic inference commands consume only verified test features. Feature columns retain the training order and their point-in-time methodology. Missing values follow the fitted policy. Future, stale, incompatible or ineligible inputs are rejected. Predictions apply the frozen pipeline on one native thread and do not represent executable actions or calibrated market forecasts.

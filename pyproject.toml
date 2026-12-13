@@ -1,6 +1,6 @@
 [project]
 name = "quantedge"
-version = "0.6.0"
+version = "0.7.0"
 description = "Production-oriented quantitative research and automated algorithmic trading platform for Indian financial markets."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -12,6 +12,8 @@ dependencies = [
     "pyarrow>=18.0,<21.0",
     "pydantic>=2.9,<3.0",
     "pydantic-settings>=2.6,<3.0",
+    "scikit-learn>=1.7,<1.9",
+    "threadpoolctl>=3.5,<4",
 ]
 
 [project.scripts]
@@ -69,4 +71,8 @@ packages = ["quantedge"]
 
 [[tool.mypy.overrides]]
 module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "threadpoolctl"]
 ignore_missing_imports = true

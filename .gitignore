@@ -43,6 +43,11 @@ reports/*
 *.sqlite-wal
 *.sqlite-shm
 *.catalog.lock
+*.pkl
+*.pickle
+*.joblib
+.ml-stage-*/
+.training-*/
 
 # Notebooks checkpoints
 .ipynb_checkpoints/

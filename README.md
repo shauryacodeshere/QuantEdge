@@ -4,14 +4,17 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.6.0 — Verified Synthetic Strategy Research Checkpoint.** Owner-approved through Phase 3D.3B for synthetic research. The integrated comparison reconciled seven strategies on a common seal with 1,012,500 minute candles per run.
+**v0.7.0 — Quantitative Research and ML Infrastructure.** The release checkpoint covers Phase 3E.1, Phase 3F.1 and Phase 4A.1A–4A.1C. The CLI identifies it as `phase-4a1-verified-synthetic-ml-research`.
 
-- The point-in-time feature engine provides causal alignment, technical indicators and deterministic market regimes.
-- Five active exploratory strategies cover opening-range breakout, VWAP trend following, statistical mean reversion, EMA swing trend following and relative-strength momentum. Buy-and-hold and cash-only provide passive controls.
-- Replay records bounded execution and protection diagnostics. Authoritative research requires complete as-of universe evidence tied to the dataset's reference snapshot.
-- The planned News and Event Intelligence Engine covers licensed news, official filings and point-in-time event features. Real-data permissions, reference evidence and the controlled pilot take precedence over substantive optimization.
+- Experiment tracking provides bounded parameter search, verified artifacts, resume and Pareto inspection.
+- Walk-forward validation uses trading-session windows, frozen selections and independent out-of-sample folds.
+- Point-in-time ML datasets keep features separate from financial labels and purge outcomes that cross partition cutoffs.
+- Training fits preprocessing on eligible training rows and selects models on validation before test evaluation.
+- The research-only model registry preserves provenance and supports bounded feature-only inference. Pickle loading is restricted to explicitly trusted local research artifacts.
 
-Provider-adjusted history is restricted to supported research uses and cannot supply raw execution prices. Verified calendars, lifecycle records, corporate actions and historical constituents are pending. Protection latency and OHLC ambiguity limit market realism. Research mode remains the default, FYERS paper and virtual trading use is prohibited, and live execution remains blocked. See [Progress](docs/PROGRESS.md) and the [Roadmap](docs/ROADMAP.md).
+All quantitative research and ML verification for this checkpoint used synthetic data. Real-market predictive performance and profitability are unverified. Authoritative research, real ingestion and archival, paper trading and live execution remain gated. FYERS prohibits paper and virtual trading, including private real-time forward-testing, and use of its data to facilitate trading through another broker. Upstox and NSE enquiries remain pending.
+
+The existing causal feature engine, strategy plugins, passive baselines and execution diagnostics remain available for exploratory research. Provider-adjusted history cannot supply raw execution prices. Calendar, instrument-lifecycle, corporate-action and constituent evidence, protection latency and market realism remain open requirements. Licensed News and Event Intelligence and real-data dependency resolution remain on the [Roadmap](docs/ROADMAP.md). See the [release verification record](docs/PROGRESS.md).
 
 
 ---

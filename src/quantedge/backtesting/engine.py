@@ -549,6 +549,12 @@ def run_backtest_replay(
     started_at_utc = datetime.now(UTC)
     t_perf_start = time.perf_counter()
 
+    if config.warmup_until_utc is not None and (
+        calendar is None or not persist_run or initial_positions
+    ):
+        raise BacktestConfigError(
+            "Timed warm-up requires a calendar, flat capital and persisted replay evidence."
+        )
     if strategy.strategy_id != config.strategy_id:
         raise BacktestConfigError(
             f"Config strategy_id {config.strategy_id!r} != strategy.strategy_id "
@@ -717,7 +723,7 @@ def run_backtest_replay(
                 policy=eff_acct_policy,
                 cost_engine=cost_engine,
                 sizing_policy=eff_sizing_policy,
-                opened_at_utc=config.start_time_utc,
+                opened_at_utc=config.warmup_until_utc or config.start_time_utc,
                 settlement_calendar=settlement_calendar,
                 require_verified_settlement_calendar=(
                     config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST
@@ -935,6 +941,10 @@ def run_backtest_replay(
                 ):
                     bounds.append(coverage.entry.session.bounds_utc(day))
                 day += timedelta(days=1)
+        cutoff = config.warmup_until_utc
+        warmup_closes = {end: begin for begin, end in bounds if cutoff is not None and end < cutoff}
+        warmup_marks: dict[datetime, set[str]] = {end: set() for end in warmup_closes}
+        bounds = [(begin, end) for begin, end in bounds if cutoff is None or begin >= cutoff]
         bounds_by_close = {end: begin for begin, end in bounds}
         final_bars: dict[str, datetime] = {}
         closing_valuations: dict[datetime, SessionClosingValuation] = {}
@@ -946,7 +956,22 @@ def run_backtest_replay(
             counters=counters,
             point_in_time_sessions=intraday is not None or delivery is not None,
         ):
-            is_warmup = warmup_batches < config.warmup_bars
+            timed_warmup = cutoff is not None and raw_batch.decision_time_utc < cutoff
+            is_warmup = timed_warmup or warmup_batches < config.warmup_bars
+            if timed_warmup:
+                execution_timeframe = (
+                    eff_exec_policy.execution_timeframe if eff_exec_policy else config.timeframes[0]
+                )
+                for obs in raw_batch.observations:
+                    closing = obs.bar_close_time_utc
+                    if (
+                        closing in warmup_closes
+                        and warmup_closes[closing] <= obs.bar_open_time_utc
+                        and obs.timeframe == execution_timeframe
+                        and obs.is_complete
+                        and obs.availability_source.value == "OBSERVED"
+                    ):
+                        warmup_marks[closing].add(obs.instrument_id)
             dec_dt, exec_dt = clock.advance_to(
                 raw_batch.decision_time_utc,
                 is_warmup=is_warmup,
@@ -967,7 +992,12 @@ def run_backtest_replay(
                 delivery.prepare(dec_dt, batch.observations)
             batch_fills: tuple[FillRecord, ...] = ()
             # Steps 2-5: Evaluate open orders, recognize fills, calc fees & apply atomic accounting.
-            if simulator is not None and calendar is not None and registry is not None:
+            if (
+                not timed_warmup
+                and simulator is not None
+                and calendar is not None
+                and registry is not None
+            ):
                 batch_fills = simulator.process_observation_batch(
                     batch,
                     calendar=calendar,
@@ -1007,7 +1037,7 @@ def run_backtest_replay(
                 ]
                 if quotes:
                     accountant.update_market_quotes(quotes)
-                eq_snap = accountant.value_portfolio(as_of_utc=dec_dt)
+                eq_snap = accountant.value_portfolio(as_of_utc=dec_dt, record=not timed_warmup)
                 if bounds_by_close:
                     # Use the exact batch that completed the portfolio's closing marks.
                     for obs in batch.observations:
@@ -1232,6 +1262,12 @@ def run_backtest_replay(
                                         reference_prices=latest_exec_prices,
                                     )
 
+        if cutoff is not None and (
+            not active_batches
+            or not warmup_marks
+            or any(set(config.instrument_ids) - names for names in warmup_marks.values())
+        ):
+            raise BacktestConfigError("Timed warm-up lacks complete session-close observations.")
         check_action_crossings(config.end_time_utc.astimezone(IST).date())
         if intraday is not None and last_tick_utc is not None:
             intraday.finalize(last_tick_utc)

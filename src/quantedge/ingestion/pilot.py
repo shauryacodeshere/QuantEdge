@@ -48,6 +48,7 @@ from quantedge.market_data import (
 from quantedge.reference_data import SourceGovernanceRecord, VerificationStatus
 from quantedge.reference_data.contracts import ProviderFindingStatus, ProviderGovernanceFinding
 from quantedge.reference_data.governance import (
+    FYERS_FOLLOWUP_REFERENCE,
     FYERS_WRITTEN_DATE,
     FYERS_WRITTEN_REFERENCE,
     fyers_confirmed_governance,
@@ -74,6 +75,7 @@ class FyersGovernancePermissionKey(StrEnum):
     RETROSPECTIVE_REVISIONS = "RETROSPECTIVE_REVISIONS"
     REALTIME_PAPER_RESTRICTION_SCOPE = "REALTIME_PAPER_RESTRICTION_SCOPE"
     CROSS_BROKER_SIGNALS = "CROSS_BROKER_SIGNALS"
+    CROSS_BROKER_DERIVED_MODELS = "CROSS_BROKER_DERIVED_MODELS"
     LOCAL_HISTORICAL_STORAGE = "LOCAL_HISTORICAL_STORAGE"
     RETENTION_POST_SUBSCRIPTION_EXPIRY = "RETENTION_POST_SUBSCRIPTION_EXPIRY"
     PERSONAL_BACKTESTING_AND_ML = "PERSONAL_BACKTESTING_AND_ML"
@@ -101,6 +103,15 @@ class FyersGovernanceChecklistItem(BaseModel):
     maps_to_reference_governance_fields: tuple[str, ...] = Field(default=())
     maps_to_readiness_effect: str = Field(min_length=1)
     pilot_blocking_if_false: bool = Field(default=True)
+
+    @property
+    def supports_operational_approval(self) -> bool:
+        if not self.verified:
+            return False
+        if self.permission_key == FyersGovernancePermissionKey.RETENTION_POST_SUBSCRIPTION_EXPIRY:
+            # The confirmed Prime-only finding cannot authorize the generic archival gate.
+            return self.finding_status is None
+        return self.finding_status in (None, ProviderFindingStatus.CONFIRMED)
 
     @model_validator(mode="after")
     def _require_written_evidence_when_verified(self) -> FyersGovernanceChecklistItem:
@@ -249,7 +260,7 @@ def fyers_approval_mapping_checklist() -> tuple[FyersGovernanceChecklistItem, ..
                 verified=finding.status != ProviderFindingStatus.UNRESOLVED,
                 finding_status=finding.status,
                 answer_summary=finding.summary,
-                written_reference_id=FYERS_WRITTEN_REFERENCE,
+                written_reference_id=f"{FYERS_WRITTEN_REFERENCE}; {FYERS_FOLLOWUP_REFERENCE}",
                 written_response_date=FYERS_WRITTEN_DATE,
                 maps_to_storage_governance_fields=(),
                 maps_to_reference_governance_fields=template.maps_to_reference_governance_fields
@@ -270,11 +281,7 @@ def map_fyers_checklist_to_source_governance(
 
     def _is_ok(key: FyersGovernancePermissionKey) -> bool:
         item = by_key.get(key)
-        return (
-            item is not None
-            and item.verified
-            and item.finding_status != ProviderFindingStatus.DENIED
-        )
+        return item is not None and item.supports_operational_approval
 
     local_ok = _is_ok(FyersGovernancePermissionKey.LOCAL_HISTORICAL_STORAGE)
     retention_ok = _is_ok(FyersGovernancePermissionKey.RETENTION_POST_SUBSCRIPTION_EXPIRY)
@@ -521,9 +528,7 @@ def evaluate_pilot_preflight(
     checklist = tuple(governance_checklist or fyers_approval_mapping_checklist())
     gov_verified_cnt = sum(1 for item in checklist if item.verified)
     pilot_gov_ok = all(
-        item.verified and item.finding_status != ProviderFindingStatus.DENIED
-        for item in checklist
-        if item.pilot_blocking_if_false
+        item.supports_operational_approval for item in checklist if item.pilot_blocking_if_false
     )
 
     reasons: list[str] = []
@@ -578,8 +583,7 @@ def evaluate_pilot_preflight(
         unverified = [
             i.permission_key.value
             for i in checklist
-            if i.pilot_blocking_if_false
-            and (not i.verified or i.finding_status == ProviderFindingStatus.DENIED)
+            if i.pilot_blocking_if_false and not i.supports_operational_approval
         ]
         reasons.append(f"Pending written FYERS governance approvals: {unverified}")
 

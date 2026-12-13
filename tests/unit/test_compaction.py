@@ -292,13 +292,20 @@ def test_fyers_scoped_written_findings_and_pilot_preflight_blocks_real(
     assert findings["RAW_PRICE_AVAILABILITY"] == "DENIED"
     for topic in (
         "PRIVATE_CLOUD_STORAGE",
-        "RETENTION_POST_SUBSCRIPTION_EXPIRY",
         "CORPORATE_ACTION_ADJUSTMENT_METHOD",
-        "RETROSPECTIVE_REVISIONS",
-        "REALTIME_PAPER_RESTRICTION_SCOPE",
-        "CROSS_BROKER_SIGNALS",
+        "CROSS_BROKER_DERIVED_MODELS",
     ):
         assert findings[topic] == "UNRESOLVED"
+    assert findings["RETENTION_POST_SUBSCRIPTION_EXPIRY"] == "CONFIRMED"
+    assert findings["RETROSPECTIVE_REVISIONS"] == "CONFIRMED"
+    assert findings["REALTIME_PAPER_RESTRICTION_SCOPE"] == "DENIED"
+    assert findings["CROSS_BROKER_SIGNALS"] == "DENIED"
+    retention = next(
+        item
+        for item in checklist
+        if item.permission_key.value == "RETENTION_POST_SUBSCRIPTION_EXPIRY"
+    )
+    assert "Prime" in retention.answer_summary and "API terms" in retention.answer_summary
 
     storage_gov, source_gov = map_fyers_checklist_to_governance(checklist)
     assert storage_gov.fyers_licensing_verified is False
@@ -307,6 +314,8 @@ def test_fyers_scoped_written_findings_and_pilot_preflight_blocks_real(
     assert storage_gov.is_authoritative_research_ready is False
     assert source_gov.is_permission_granted("local_storage_approved")
     assert source_gov.historical_retrieval_approved is False
+    assert not source_gov.cloud_storage_approved
+    assert not source_gov.retention_post_expiry_approved
     assert source_gov.is_permission_granted("derived_research_approved")
 
     spec = load_pilot_spec(Path("configs/pilot_fyers_standard.toml"))

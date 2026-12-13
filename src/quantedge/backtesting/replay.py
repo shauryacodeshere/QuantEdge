@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -528,7 +528,7 @@ def iter_chronological_batches(
     calendar: ExchangeCalendar | None,
     counters: ReplayCounters,
     point_in_time_sessions: bool = False,
-) -> Iterator[ObservationBatch]:
+) -> Generator[ObservationBatch, None, None]:
     """Stream simultaneous causal `ObservationBatch` groups chronologically from DuckDB."""
     if not file_paths:
         return
@@ -538,6 +538,9 @@ def iter_chronological_batches(
     exec_delay = timedelta(seconds=policy.execution_timing.execution_delay_seconds)
     start_us = int(config.start_time_utc.timestamp() * 1_000_000)
     end_us = int(config.end_time_utc.timestamp() * 1_000_000)
+    cutoff_us = (
+        int(config.warmup_until_utc.timestamp() * 1_000_000) if config.warmup_until_utc else None
+    )
     inst_list = list(config.instrument_ids)
     tf_list = [tf.value for tf in config.timeframes]
 
@@ -651,7 +654,9 @@ def iter_chronological_batches(
                         f"Causal violation in dataset: availability_time < bar_close_time "
                         f"for {inst_id} {tf_str}."
                     )
-                if eff_avail_us > end_us:
+                if eff_avail_us > end_us or (
+                    cutoff_us is not None and open_us < cutoff_us <= eff_avail_us
+                ):
                     continue
 
                 open_dt = _cached_utc(open_us)

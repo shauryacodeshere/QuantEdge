@@ -329,6 +329,72 @@ The compact integration repeated all seven strategies on the same 6-instrument, 
 
 ### External readiness after the synthetic strategy checkpoint
 
-The next major priority is Phase 1C.5B and 1C.5C. Obtain written FYERS clarification for unresolved retention and use permissions, authorize a raw historical execution-price source, and identify a separately authorized paper-trading data source. FYERS has explicitly denied paper and virtual trading usage. Provider-adjusted OHLCV retains retrospective adjustment and revision limitations. It cannot supply raw execution or authoritative cash and fee evidence.
+The next major priority is Phase 1C.5B and 1C.5C. Resolve the remaining FYERS retention and use permissions (see the Phase 3E.1 follow-up below), authorize a raw historical execution-price source, and identify a separately authorized paper-trading data source. FYERS has explicitly denied paper and virtual trading usage. Provider-adjusted OHLCV retains retrospective adjustment and revision limitations. It cannot supply raw execution or authoritative cash and fee evidence.
 
 Verify exchange calendars and revisions, instrument lifecycle and delistings, corporate actions, and historical constituents. Build point-in-time reference snapshots with source identities and coverage proof. Obtain owner authorization for the bounded real historical ingestion pilot and reconcile its completeness, availability and execution-price eligibility before substantive strategy optimization. Include historical news licensing, archive availability and revision evidence in the external dependency review. Protection latency, unknown intrabar paths and available liquidity remain real-market validation requirements.
+
+## Phase 3E.1 experiment infrastructure — pending owner review
+
+Added immutable discrete search contracts, seeded without-replacement and grid traversal, a transactional local SQLite registry, replay-backed trial verification, and deterministic Pareto fronts. Trials share pinned market, reference, implementation and replay evidence. The registry preserves rejected configurations, infeasible evaluations and interrupted attempts. The synthetic integration tested replay, completion reuse and corruption rejection without selecting strategy parameters. All 262 offline tests, Ruff lint and formatting, Mypy and git diff --check passed. The v0.6.0 baseline and operational restrictions remain in force.
+
+### Phase 3E.1 verification follow-up
+
+The offline experiment CLI now supports plan, run, status, resume and constraint/Pareto inspection for bounded synthetic EMA bundles. Search reports simultaneous budget completion and eligible-space exhaustion when established, with a bounded probe and an explicit unknown state for larger constrained tails. Regression coverage confirms failed and infeasible trial persistence, missing and unreliable metrics, stable Pareto layers, and resume from a durable replay ID without replaying that trial.
+
+The CLI smoke run planned and completed two exploratory trials in an eight-session fixture. Both passed the minimum one closed-trade constraint. Resume returned identical result references without creating another run. The authoritative research, real pilot, paper and live restrictions remain in force.
+
+FYERS confirmed scoped Prime retention after expiry and the possibility of retrospective revisions to adjusted OHLCV. Private real-time simulation and forward-testing fall under the paper prohibition. Direct cross-broker trading use is prohibited. Private VPS permission, exact adjustment methodology and cross-broker use of derived models remain unresolved. Upstox and NSE enquiries are pending. Automatic orphan discovery and uniform random subset sampling require review before large-scale real-data optimization.
+
+Verification passed with 266 offline tests, Ruff lint and formatting, Mypy across 109 source files, and `git diff --check`. The package remains v0.6.0.
+
+## Phase 3F.1 — synthetic walk-forward validation
+
+Added versioned trading-session fold planning, outcome-interval purging, causal session warm-up, Pareto selection with a deterministic tie-break, durable pre-test parameter freezing, and separate replay and analytics evidence for training and test. The SQLite extension retains fold attempts and resumes through existing trial claims. The new CLI provides plan, run, status, resume and results. Combined results stream normalized equity only across complete contiguous test coverage.
+
+The synthetic EMA smoke run completed two expanding folds with two candidates each. The selected holding caps were two and four calendar days. Training returns were 1.29980% and 3.76735%. Test returns were 0.21775% and 0%, with INR 1.45 in total charges and zero closed test episodes. Compounded test return was 0.21775% and combined path drawdown was 0%. Test risk ratios had insufficient observations. The initial run took 0.95 s with peak process RSS of 149.3 MiB. Completed resume took 0.16 s and produced identical artifact references. Perturbing only test prices changed the first test return to 0% while preserving its training metrics and selected parameters.
+
+The workflow remains exploratory. Phase 3E.2 and Phase 3F.2, real-data acquisition and licensing, execution realism and protection latency, uniform random subset sampling review, and orphaned artifact reconciliation remain pending. Operational research, ingestion, paper and live gates remain in force.
+
+Verification passed with 272 offline tests, including 20 focused tests across walk-forward, experiment and operational gates. Ruff lint and formatting, Mypy across 113 source files, and `git diff --check` passed. v0.6.0 remains unchanged.
+
+## Phase 4A.1A — point-in-time ML datasets and financial labels
+
+Implemented offline synthetic dataset planning, causal feature assembly, financial labels, chronological purging and checksummed partitioned Parquet. Development feature and training-target readers remain separate. Holdout target values and distributions are withheld from the normal CLI. A forward price perturbation changed test features without changing either training artifact's rows. Rebuilding the same pinned inputs reproduced the complete dataset fingerprint and artifact checksums.
+
+The smoke fixture used two candidate instruments and one benchmark over 16 sessions, with five features and four label definitions. Of 32 scheduled instrument decisions, six fell in separation gaps. The 22 development candidates included 18 feature-eligible rows and six with all four labels eligible. Two warm-up and two missing-feature observations were excluded. Across development partitions, 32 label instances were purged and their targets redacted. Four final holdout candidates were reserved. The build took 0.140 s with 146.1 MiB peak process RSS, excluding fixture preparation.
+
+Phase 4A.1B preprocessing and training, 4A.1C registry and inference, and 4A.2 quantitative ML research remain pending. So do real-data licensing and acquisition, authoritative out-of-sample validation, execution realism and protection latency, uniform random subset review, and orphaned experiment artifact reconciliation. This milestone remains synthetic and exploratory.
+
+Verification passed with 288 offline tests, including 19 focused label, dataset and operational-gate tests. Ruff lint and formatting, Mypy across 119 source files, and `git diff --check` passed. Authoritative research, real ingestion and archival, paper and live gates remain enforced. The package remains v0.6.0.
+
+## Phase 4A.1B — bounded synthetic preprocessing, training and evaluation
+
+Added target-specific development readers, train-only scikit-learn preprocessing, dummy/linear/histogram candidates, chronological validation selection and a frozen checksummed local model artifact. Winner evaluation opens only the selected configuration's test partition. The development workflow does not open holdout label files or deserialize model artifacts.
+
+The 96-session synthetic fixture used two candidate instruments, one benchmark and five inputs. Eligible train/validation/test counts were 90/36/34 for regression and 92/38/36 for three-class classification. Dummy, linear and nonlinear validation MAE were 0.058229, 0.042269 and 0.011724. Their validation balanced accuracies were 0.3333, 0.6213 and 1.0000. The selected nonlinear test MAE was 0.012411 and its test balanced accuracy was 1.0000 in the classification run. These scores reflect the programmed fixture. Regression and classification runs took 0.223 and 0.167 seconds with process high-water RSS about 282 MiB. Repeats reproduced exact artifact identities on the same pinned stack. Validation-price and test-price perturbations preserved candidate fitted checksums, and the test perturbation preserved the winner.
+
+Added scikit-learn 1.8.0 and threadpoolctl through uv. Package-registry access was limited to dependency resolution and installation. The model registry, inference, stronger holdout controls, intraday or eventful datasets, execution-aware targets, calibration, ML walk-forward, approved real data and replay-based financial evaluation remain pending.
+
+Verification passed with 294 offline tests, including nine focused training, metric and gate tests. Ruff lint and formatting, Mypy across 125 source files, offline lock consistency and `git diff --check` passed. Joblib emitted one host physical-core detection warning. Native training remained limited to one thread. Existing authoritative research, ingestion and archival, paper and live gates remain enforced. The package remains v0.6.0.
+
+## Phase 4A.1C — research model registry and point-in-time inference
+
+Added an append-only SQLite model registry with owner-attested local intake, pinned checksums, exact dependency checks and terminal rejected and retired states. Inference takes only verified test features, checks decision, training, validation and simulated availability cutoffs, applies the frozen preprocessing pipeline, and writes checksummed synthetic prediction artifacts. Pickle loading remains restricted to explicitly trusted local artifacts under the registry root. The global allowlist and type checks are defense in depth. Unknown pickles remain unsafe.
+
+Registered the existing synthetic regression and three-class artifacts and predicted 38 rows with each. For EQ00 at 09:23 IST on 9 April 2025, the regression returned 0.00767658 and the sorted bearish, bullish and neutral probabilities were 0.00516995, 0.98313786 and 0.01169219. Both outputs matched individual and batch inference. The fixture's historical eligibility began after validation closed on 7 April. Actual creation time was unavailable in the legacy artifacts and was recorded as unknown. Repeated batches reproduced their fingerprints. Inference including artifact writing took 0.153 s for regression and 0.069 s for classification, with process peak RSS about 219 MiB. These are synthetic infrastructure measurements.
+
+No dependency, version or operational gate changes. Production promotion, live integration, non-executable model interchange, approved market data, intraday and eventful corporate-action support, execution-aware labels, walk-forward ML, probability calibration, stronger holdout controls, monitoring and retraining, replay-based financial evaluation, news and independent risk controls remain pending.
+
+Verification passed with 302 offline tests, including 11 focused registry, inference and gate tests. Ruff lint and formatting, Mypy across 130 source files, offline lock consistency and `git diff --check` passed. Joblib emitted the existing physical-core detection warning. Prediction native threads were limited to one. Authoritative research, real ingestion and archival, paper restrictions and live execution remain gated. QuantEdge remains v0.6.0.
+
+## v0.7.0 — Quantitative Research and ML Infrastructure
+
+The `phase-4a1-verified-synthetic-ml-research` checkpoint includes Phase 3E.1 experiment tracking and parameter search, Phase 3F.1 walk-forward validation, Phase 4A.1A point-in-time datasets and financial labels, Phase 4A.1B preprocessing and model evaluation, and Phase 4A.1C model registration and feature-only inference.
+
+All quantitative research and ML verification for this checkpoint used synthetic data. Real-market predictive performance and profitability are unverified. Pickle loading is restricted to explicitly trusted local research artifacts. It remains executable and requires operator trust in the artifact, its source and the local environment.
+
+FYERS permits scoped Prime retention for personal offline research under its terms, prohibits paper and virtual trading including private real-time forward-testing, and prohibits using its data to facilitate trading through another broker. VPS permission, exact adjustment methodology and cross-broker use of derived models remain unresolved. Upstox and NSE enquiries remain pending. Authoritative research, real ingestion and archival, paper trading and live execution remain gated.
+
+Outstanding roadmap requirements include approved real data and reference evidence, intraday and corporate-action-aware ML datasets, execution-aware labels, authoritative walk-forward evaluation, probability calibration, stronger holdout controls, model monitoring and retraining, replay-based financial evaluation, news and sentiment integration, and independent risk controls.
+
+Release verification passed with 302 offline tests, five focused operational-gate regressions, an offline dependency lock and sync, Ruff lint and formatting, Mypy across 130 source files, and Git diff checks. The version command reported v0.7.0 and the research-mode health check reported real execution and archival disabled. The health check contacted no broker or market-data feed. The suite emitted the existing Joblib physical-core detection warning.

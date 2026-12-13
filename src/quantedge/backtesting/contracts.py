@@ -273,6 +273,7 @@ class BacktestConfig(BaseModel):
     run_mode: ResearchRunMode = Field(default=ResearchRunMode.SYNTHETIC_EXPLORATORY)
     allow_synthetic_data: bool = Field(default=False)
     warmup_bars: int = Field(default=0, ge=0, le=500_000)
+    warmup_until_utc: datetime | None = Field(default=None, exclude_if=lambda v: v is None)
     replay_batch_size: int = Field(default=50_000, ge=1, le=500_000)
     max_history_window: int | None = Field(default=2_000, ge=1, le=200_000)
     duckdb_memory_limit_mb: int = Field(default=512, ge=64, le=4_096)
@@ -309,6 +310,11 @@ class BacktestConfig(BaseModel):
     def _ensure_utc(cls, value: datetime, info: Any) -> datetime:
         return _require_utc(value, str(info.field_name))
 
+    @field_validator("warmup_until_utc")
+    @classmethod
+    def _ensure_warmup_utc(cls, value: datetime | None) -> datetime | None:
+        return _require_utc(value, "warmup_until_utc") if value is not None else None
+
     @field_validator("instrument_ids")
     @classmethod
     def _validate_instruments(cls, value: tuple[str, ...]) -> tuple[str, ...]:
@@ -321,6 +327,12 @@ class BacktestConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_bounds_and_mode(self) -> BacktestConfig:
+        if self.warmup_until_utc is not None and (
+            self.warmup_bars
+            or not self.start_time_utc < self.warmup_until_utc < self.end_time_utc
+            or self.run_mode != ResearchRunMode.SYNTHETIC_EXPLORATORY
+        ):
+            raise ValueError("Timed warm-up requires an interior cutoff and synthetic replay.")
         if self.end_time_utc <= self.start_time_utc:
             raise ValueError("end_time_utc must be strictly after start_time_utc.")
         if self.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST and self.allow_synthetic_data:

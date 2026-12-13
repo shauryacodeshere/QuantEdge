@@ -124,7 +124,8 @@ class IngestionOrchestrator:
             and provider.capabilities.provider_name.casefold() == "fyers"
         ):
             raise IngestionGovernanceError(
-                "FYERS data usage for paper or virtual trading is prohibited."
+                "FYERS data usage for paper or virtual trading is prohibited, including "
+                "private real-time simulation and forward-testing."
             )
 
         # Fail closed against caller-supplied `provider_is_mocked=True` spoofing real transport.
