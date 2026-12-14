@@ -398,3 +398,17 @@ FYERS permits scoped Prime retention for personal offline research under its ter
 Outstanding roadmap requirements include approved real data and reference evidence, intraday and corporate-action-aware ML datasets, execution-aware labels, authoritative walk-forward evaluation, probability calibration, stronger holdout controls, model monitoring and retraining, replay-based financial evaluation, news and sentiment integration, and independent risk controls.
 
 Release verification passed with 302 offline tests, five focused operational-gate regressions, an offline dependency lock and sync, Ruff lint and formatting, Mypy across 130 source files, and Git diff checks. The version command reported v0.7.0 and the research-mode health check reported real execution and archival disabled. The health check contacted no broker or market-data feed. The suite emitted the existing Joblib physical-core detection warning.
+
+## Phase 1C.5D — real-data readiness and provider sample validation
+
+Real-market validation, post-cost profitability research and capital preservation now take priority over additional synthetic strategy or ML development. The readiness audit ranks licensed raw data, dated reference evidence, modelable execution assumptions and permission gates as critical. The structured provider matrix retains scoped FYERS evidence and marks other unsupported claims unknown. Upstox and NSE enquiries remain pending.
+
+The offline sample inspector supports explicitly mapped CSV, JSON and Parquet datasets. It reuses canonical candle validation, observed session buckets and existing corporate-action records. It reports quality defects, unresolved evidence and price/volume differences without writing to the warehouse. The provider-neutral pilot checklist specifies five equities, Nifty50, 20 verified sessions and 1m/1d candles while leaving actual dates and operations unapproved.
+
+The synthetic CLI comparison matched one candle with one unmatched interval on each side. The matched close differed by ₹1 or 1% and volume by 50 shares. The split fixture reported a verified 1/2 expected factor and 2× observed volume. The two-file CLI comparison took 0.036 seconds and process peak RSS across the smoke run was about 158 MiB. See [Provider Readiness](PROVIDER_READINESS.md) for commands, configuration and conditional onboarding effort.
+
+Verification passed with 311 offline tests and 14 focused sample and gate tests. Ruff lint and formatting, Mypy across 133 source files, offline lock consistency and Git diff checks passed. Joblib emitted its existing physical-core detection warning during the full suite. Real-ingestion and archival locks, authoritative research prerequisites, FYERS paper restrictions and live-execution gates remain enforced.
+
+## Post-Phase 1C.5D research decisions
+
+Documented the acquisition sequence, chronological partitions, strategy stability screens, provisional risk controls and ML/news evidence requirements. Recorded the owner-reported Global Datafeeds paper-trading restriction. FYERS restrictions, pending Upstox and NSE enquiries, raw-price access and point-in-time reference evidence remain relevant to pilot readiness. The documented thresholds apply to research. Existing operational gates remain in force. The offline test baseline is 311.

@@ -79,3 +79,5 @@ Phase 4A.1A tests use exact Decimal label cases, observed and delayed feature an
 Phase 4A.1B tests check fitted train-only imputation, scaling and encoding, target-specific eligibility, missing and unseen classes, metric arithmetic and probability ordering, validation/test perturbations, holdout isolation, selected-artifact freeze ordering, deterministic repeats and corruption rejection. Timings use a small sealed synthetic fixture.
 
 Phase 4A.1C checks idempotent registration, conflicting evidence, corrupt and symlinked artifacts, exact dependency matching, unsupported pickle globals, terminal lifecycle states, point-in-time cutoffs, frozen pipeline inference, class ordering, single/batch parity, bounded requests and checksum repeatability. Integration fixtures delete label and holdout artifacts before predicting to verify isolation.
+
+Phase 1C.5D fixtures exercise CSV, JSON and Parquet normalization, explicit mapping, unknown evidence, conflicts, gaps, diagnostic corporate actions, bounded compatible cross-source comparison and an inert pilot plan. Existing governance tests remain the authority for operational gates.

@@ -579,6 +579,17 @@ def _build_parser() -> argparse.ArgumentParser:
             subparsers.add_parser(f"ml-model-{action}", help=f"{action.title()} research models."),
             action,
         )
+    from quantedge.quality.provider_cli import register as register_provider
+
+    for command in (
+        "provider-capabilities",
+        "provider-pilot-readiness",
+        "provider-sample-inspect",
+        "provider-sample-compare",
+    ):
+        register_provider(
+            subparsers.add_parser(command, help="Inspect local provider evidence."), command
+        )
     return parser
 
 
@@ -2792,6 +2803,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    if args.command in (
+        "provider-capabilities",
+        "provider-pilot-readiness",
+        "provider-sample-inspect",
+        "provider-sample-compare",
+    ):
+        from quantedge.quality.provider_cli import dispatch as dispatch_provider
+
+        return dispatch_provider(args)
     if args.command.startswith("ml-model-"):
         from quantedge.research.model_registry.cli import dispatch as dispatch_model
 

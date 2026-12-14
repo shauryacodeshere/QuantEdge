@@ -306,3 +306,9 @@ Offline research joins the requested target to verified features within each dev
 ### Phase 4A.1C research model registry
 
 The offline research layer registers Phase 4A.1B artifacts by identity in a local SQLite registry with append-only lifecycle history. The predictor loads only registered research models and reads bounded test feature Parquet batches. It never opens a label artifact or a holdout partition. The registered pipeline stays frozen and the output is a separate checksummed research artifact. Strategy contexts and execution have no registry integration.
+
+### Phase 1C.5D read-only acquisition diagnostics
+
+Provider evidence, sample inspection, cross-source comparison and the inert pilot checklist live in the quality layer. The inspector reuses canonical candle validation, exchange session buckets and corporate-action contracts. It has no authentication, provider transport or warehouse writer. See [Provider Readiness](PROVIDER_READINESS.md).
+
+Keep provider selection open behind the existing acquisition ports and canonical data contracts. Independent risk infrastructure can advance while licensed data and dated reference evidence are pending. See the [acquisition sequence](ROADMAP.md).

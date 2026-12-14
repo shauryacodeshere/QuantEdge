@@ -103,3 +103,19 @@ Because QuantEdge is designed to support NSE futures and options in addition to 
 5. Explicit multi-factor startup guard (environment flag + explicit owner confirmation token/acknowledgment) is satisfied.
 
 > **Phase 2C Clarification:** `PositionSizingPolicy` and cash/concentration parameters introduced in `portfolio` during Phase 2C (`FIXED_NOTIONAL`, `PERCENT_OF_EQUITY`, `STOP_DISTANCE_RISK`, optional `max_single_position_pct` / `max_gross_exposure_pct` research bounds) are configurable **synthetic/research-only** sizing aids and cash-reservation checks. They do **not** constitute approved production numerical limits (`[OWNER_APPROVAL_REQUIRED]` remains locked) and do not replace the independent Phase 5 `risk` gatekeeper (`RISK_POLICY` daily loss limits, drawdown circuit breakers, stale-data blocks, or persistent kill switch).
+
+## Provisional research settings
+
+Express risk budgets, exposure caps and loss thresholds as percentages of portfolio equity under documented research conventions. Daily and weekly losses use the corresponding opening equity baseline. Drawdown uses the equity high-water mark.
+
+| Control | Proposed research setting |
+| --- | --- |
+| Planned risk per trade | 0.25–0.5% |
+| Combined planned open-position risk | Maximum 2% |
+| Individual stock exposure | Maximum 10% |
+| Sector exposure | Maximum 25% |
+| Daily and weekly loss halts | 1.5% daily and 3% weekly |
+| Drawdown review and halt | Review at 5%, halt at 10% |
+| Leverage | None initially |
+
+These values are proposed research inputs. Live policies require explicit owner approval. The preferred 15% research drawdown screen is a strategy evaluation criterion. Simulations applying the proposed 10% halt must enforce it independently. Stop-loss orders cannot guarantee a maximum realized loss because gaps, liquidity and latency can change fills. Live trading remains disabled pending explicit authorization and sufficient validation.

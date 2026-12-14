@@ -84,3 +84,13 @@ Phase 3F.1 provides exploratory synthetic walk-forward validation. Phase 3E.2 re
 Phase 4A.1B adds bounded synthetic preprocessing, training and evaluation. Intraday ML datasets, corporate-action handling, execution-aware targets, approved real-data acquisition, ML walk-forward, probability calibration, registry and inference, stronger holdout access controls and replay-based financial evaluation remain pending.
 
 Phase 4A.1C adds the synthetic research registry and point-in-time test inference. Approved real data, intraday and corporate-action-aware datasets, execution-aware labels, ML walk-forward, calibration, stronger holdout controls, monitoring and retraining, replay-based financial evaluation, news and sentiment integration, and independent risk controls remain pending.
+
+Phase 1C.5D shifts immediate work to [real-data acquisition readiness](PROVIDER_READINESS.md), authorized sample evidence and a controlled candle-pilot decision. Upstox and NSE enquiries remain pending. Obtain licensed raw execution prices, point-in-time reference evidence and explicit publication approval before substantive real-market validation. Additional synthetic strategy and ML development remains behind these priorities.
+
+## Acquisition-first sequence after Phase 1C.5D
+
+1. Validate authorized samples and run the controlled 20-session pilot on RELIANCE, TCS, HDFCBANK, SBIN, INFY and Nifty50 using one-minute and daily candles. Use it to verify data quality and ingestion readiness.
+2. Expand to one year of Nifty50 history using historical membership, then to five or more years. Prefer coverage from 2017 onward. Expand to Nifty500 where permissions, reference evidence and coverage make it feasible.
+3. Begin substantive strategy research after securing licensed raw execution prices and point-in-time calendars, lifecycle and corporate-action data and historical constituents. Follow the [research methodology](RESEARCH_METHODOLOGY.md), including licensed forward testing and the untouched holdout.
+
+Provider-independent risk infrastructure can advance while provider responses are pending. Prioritize actual acquisition and validation once authorized samples and adequate permissions arrive. Defer unnecessary synthetic strategy and ML expansion. Provider selection and procurement remain open.

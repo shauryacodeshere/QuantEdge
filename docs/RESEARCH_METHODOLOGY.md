@@ -115,7 +115,7 @@ Before a strategy can advance past research:
 
 ## 11. Untouched Final Holdout Evaluation
 
-- Reserve a contiguous chronological block (e.g., the most recent 15%–20% of available history, or at least 6–12 months) as an **untouched final holdout**.
+- Reserve the final contiguous 10% provisionally under the 60/20/10/10 split. Freeze actual boundaries before development and extend the data window when regime coverage or effective sample size is insufficient.
 - Researchers and optimization loops **must not** inspect, plot, or tune against the holdout set during development.
 - The holdout set is evaluated **once** when a strategy is frozen for promotion. If it fails holdout criteria, the strategy is retired (or any redesign requires collecting fresh forward out-of-sample data before re-testing).
 
@@ -320,3 +320,22 @@ Select once on the chronological validation partition. Regression reports MAE, R
 ### Phase 4A.1C historical inference
 
 A validation-selected model becomes eligible only after its training and validation cutoffs and at or after its explicitly simulated availability. Actual file creation and registry time do not imply historical usability. The synthetic inference commands consume only verified test features. Feature columns retain the training order and their point-in-time methodology. Missing values follow the fitted policy. Future, stale, incompatible or ineligible inputs are rejected. Predictions apply the frozen pipeline on one native thread and do not represent executable actions or calibrated market forecasts.
+
+## Acquisition-first research protocol
+
+Retain Opening Range Breakout, VWAP Pullback (VWAP Trend Following), Mean Reversion, EMA Trend Following and Relative Momentum (Relative Strength Momentum). Compare against buy-and-hold and cash using comparable evaluation windows and capital. Measure parameter stability across neighboring configurations, folds and regimes. Select for repeatable net economic value after costs and for capital preservation.
+
+Use chronological train, validation, test and untouched holdout partitions, provisionally 60/20/10/10. Fit on training, select on validation, and assess frozen choices on development test data. Use walk-forward folds only within development data. Purge outcomes crossing cutoffs, apply separation gaps and use embargoes where overlapping information windows warrant them. Warm up with causally available history and exclude warm-up trades and performance from evaluation. Reserve the final holdout for one evaluation after freezing the complete research specification.
+
+| Provisional screen | Research criterion |
+| --- | --- |
+| Expectancy | Positive net expectancy, including out of sample and under increased costs |
+| Profit factor | > 1.3 |
+| Sharpe, Sortino and Calmar | > 1, > 1.5 and > 1 respectively |
+| Maximum drawdown | Preferably < 15% |
+| Walk-forward consistency | At least 70% profitable folds |
+| Sample adequacy | Preferably 200 or more closed trades, with dependence and effective sample size reported |
+
+These criteria guide research judgment. They confer no guaranteed acceptance or live authorization. Require realistic fees, slippage, liquidity and execution delays, with corporate-action and survivorship-bias controls. Resolve protective-order latency and intrabar ambiguity before authoritative validation. Stress-test higher costs, slippage, delays, reduced liquidity, gaps, missing data, parameter perturbations and market regimes.
+
+Start ML research with trade filtering. Compare technical-only, technical-plus-ML and news-enhanced variants on equivalent samples, costs and risk assumptions. News requires explicit licensing, point-in-time availability and leakage controls. Retain additions only with demonstrable incremental out-of-sample economic value. An untouched final holdout and appropriately licensed paper or forward testing are prerequisites to considering live deployment.

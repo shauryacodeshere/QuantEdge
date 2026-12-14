@@ -104,3 +104,7 @@ Subject to source authorization, the research platform will support licensed his
 Event features may include sentiment direction, relevance, severity, novelty, credibility and recency with configurable decay. Features will preserve publication, observed availability, ingestion and revision times. A missing or uncovered news interval will remain distinguishable from an observed neutral sentiment reading. Reproducible extraction may use rule-based references, FinBERT or LLM-based extraction as candidates. Model choice follows evidence and source rights.
 
 Experiments will compare quantitative-only and sentiment-enhanced models on a common causal baseline, including coverage-matched ablations and identical costs. Independent risk controls will own event-driven exposure restrictions and fail-closed behavior. Historical news licensing and archive availability will be investigated with real market-data and reference dependencies. Feed integration, model implementation and sentiment-based trading require later phase approval.
+
+## Post-1C.5D priorities
+
+Prioritize licensed, reliable data, sustainable net profitability and capital preservation. Treat prediction accuracy as supporting evidence. Evaluate data quality, historical coverage and usage rights before subscription cost. Keep providers interchangeable and follow the [acquisition-first roadmap](ROADMAP.md).

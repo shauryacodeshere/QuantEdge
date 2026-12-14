@@ -1,0 +1,16 @@
+schema_version = "1.0"
+default_claim_status = "unknown"
+providers = ["fyers-standard", "fyers-prime", "upstox", "dhan", "global-datafeeds", "truedata", "nse-direct"]
+
+[evidence_sources]
+fyers-standard = "documented_fyers_correspondence_and_repository"
+fyers-prime = "documented_fyers_correspondence_and_repository"
+
+[enquiries]
+upstox = "pending"
+nse-direct = "pending"
+
+# Add evidenced non-FYERS claims under [claims.<provider>.<topic>].
+# Each claim has a status, detail, evidence reference and optional evidence_date.
+# These entries document evidence only. They do not grant operational approval.
+[claims]
