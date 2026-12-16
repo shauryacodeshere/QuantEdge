@@ -399,17 +399,81 @@ class ProtectionDiagnostics(BaseModel):
     recent_initial_intervals: tuple[InitialProtectionInterval, ...]
 
 
+class ExecutionProfile(StrEnum):
+    LEGACY_EXPLORATORY = "legacy_exploratory"
+    PARTIAL_RISK = "partial_risk"
+    FULLY_GOVERNED = "fully_governed"
+
+
+class ProtectionFailureEvidence(BaseModel):
+    """Committed exposure and the simulator's bounded response to failed protection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    entry_fill_id: str
+    instrument_id: str
+    strategy_id: str
+    fill_quantity: int = Field(gt=0)
+    intended_stop: Decimal = Field(gt=0)
+    fill_at_utc: datetime
+    failed_at_utc: datetime
+    failure_reason: str
+    initial_held_quantity: int = Field(ge=0)
+    initial_protected_quantity: int = Field(ge=0)
+    initial_unprotected_quantity: int = Field(ge=0)
+    held_quantity: int = Field(ge=0)
+    protected_quantity: int = Field(ge=0)
+    unprotected_quantity: int = Field(ge=0)
+    uncovered_through_utc: datetime
+    uncovered_duration_microseconds: int = Field(ge=0)
+    exposure_resolution: Literal["unresolved", "protected", "closed"]
+    halt_state_sha256: str | None
+    buy_cancellation_failures: tuple[str, ...]
+    recovery_attempted_at_utc: datetime | None
+    recovery_order_id: str | None
+    recovery_filled_quantity: int = Field(ge=0)
+    recovery_status: Literal["waiting", "working", "filled", "failed", "unnecessary"]
+    recovery_reason: str | None
+
+    @field_validator(
+        "fill_at_utc", "failed_at_utc", "uncovered_through_utc", "recovery_attempted_at_utc"
+    )
+    @classmethod
+    def _validate_timestamp(cls, value: datetime | None) -> datetime | None:
+        return None if value is None else _require_utc(value, "protection failure timestamp")
+
+    @model_validator(mode="after")
+    def _validate_evidence(self) -> ProtectionFailureEvidence:
+        if (
+            self.initial_held_quantity
+            != self.initial_protected_quantity + self.initial_unprotected_quantity
+            or self.held_quantity != self.protected_quantity + self.unprotected_quantity
+            or not self.fill_at_utc <= self.failed_at_utc <= self.uncovered_through_utc
+            or (
+                self.recovery_attempted_at_utc is not None
+                and self.recovery_attempted_at_utc <= self.failed_at_utc
+            )
+        ):
+            raise ValueError("Inconsistent protection failure quantities or times.")
+        return self
+
+
 class ExecutionReport(BaseModel):
     """Immutable summary of order lifecycle transitions, fills, and simulation diagnostics."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     schema_version: str = Field(default="1.0.0", min_length=1)
+    execution_profile: ExecutionProfile | None = Field(default=None, exclude_if=lambda v: v is None)
+    entry_controls_faulted: bool = Field(default=False, exclude_if=lambda v: not v)
     final_orders: tuple[SimulatedOrder, ...]
     fills: tuple[FillRecord, ...]
     audit_events: tuple[OrderAuditEvent, ...]
     diagnostics: ExecutionDiagnostics
     protection: ProtectionDiagnostics | None = Field(default=None, exclude_if=lambda v: v is None)
+    protection_failures: tuple[ProtectionFailureEvidence, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class OrderStateMachine:

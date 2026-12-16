@@ -349,3 +349,23 @@ def test_missing_terminal_close_withholds_combined_report(tmp_path):
     assert result["fold_counts"] == {"completed": 1, "failed": 1}
     assert result["coverage"]["verified_test_sessions"] == 2
     assert result["combined"] is None
+
+
+def test_authoritative_walk_rejects_before_folds_replay(tmp_path):
+    from quantedge.backtesting import BacktestGovernanceError, ResearchRunMode
+
+    _, spec, inputs, base = fixture(tmp_path / "walk")
+    replay = spec.experiment.replay.model_copy(
+        update={"run_mode": ResearchRunMode.AUTHORITATIVE_BACKTEST}
+    )
+    authoritative = spec.model_copy(
+        update={
+            "experiment": spec.experiment.model_copy(
+                update={"replay": replay},
+            )
+        }
+    )
+    registry = WalkRegistry(tmp_path / "blocked.sqlite")
+    for action in (run_walk, inspect_walk):
+        with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
+            action(registry, authoritative, inputs, base, EmaSwingTrendFollowing)

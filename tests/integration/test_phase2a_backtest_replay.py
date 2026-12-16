@@ -644,6 +644,7 @@ def test_backtest_offline_cli_workflow_and_safety_blocks(
     assert rc_val == 0
     val_out = json.loads(capsys.readouterr().out)
     assert val_out["config_valid"] is True
+    assert val_out["validation_scope"] == "signal_only"
     assert val_out["network_contacted"] is False
 
     rc_rep = cli_main(
@@ -676,6 +677,7 @@ def test_backtest_offline_cli_workflow_and_safety_blocks(
     rep_out = json.loads(capsys.readouterr().out)
     run_id = rep_out["run_id"]
     assert rep_out["persisted"] is True
+    assert rep_out["execution_scope"] == "signal_only"
     assert rep_out["signals_emitted"] == 2
     assert rep_out["network_contacted"] is False
 
@@ -692,6 +694,7 @@ def test_backtest_offline_cli_workflow_and_safety_blocks(
     )
     assert rc_insp == 0
     insp_out = json.loads(capsys.readouterr().out)
+    assert insp_out["execution_scope"] == "signal_only"
     assert insp_out["identity"]["result_fingerprint_sha256"] == rep_out["result_fingerprint_sha256"]
 
     rc_diag = cli_main(
@@ -1021,6 +1024,32 @@ def test_audit_authoritative_gates_source_identity_and_subsecond_availability(
         source_root=mock_repo,
         reference_repository=ref_repo,
     )
+    from quantedge.backtesting import BacktestRunStore, FixedLotSyntheticIntentProposer
+
+    class CustomProposer(FixedLotSyntheticIntentProposer):
+        called = False
+
+        def propose_intents(self, **kwargs):
+            self.called = True
+            return super().propose_intents(**kwargs)
+
+    proposer = CustomProposer(quantity_per_signal=1)
+    store = BacktestRunStore(wh.config.warehouse_root)
+    before = store.list_run_ids()
+    with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
+        run_backtest_replay(
+            warehouse=wh,
+            config=auth_cfg,
+            strategy=strat,
+            registry=reg,
+            calendar=cal,
+            source_root=mock_repo,
+            reference_repository=ref_repo,
+            order_proposer=proposer,
+            persist_run=True,
+        )
+    assert not proposer.called
+    assert store.list_run_ids() == before
     assert res.manifest.universe_provenance.kind == "reference_as_of"
     assert (
         res.manifest.universe_provenance.reference_content_sha256

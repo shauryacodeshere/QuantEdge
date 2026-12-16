@@ -637,3 +637,45 @@ Prediction requests bind the instrument, source observation and decision times, 
 ### Phase 1C.5D local sample diagnostic schema 1.0
 
 A diagnostic binds raw file and inspection-spec SHA-256 digests to explicit provenance, owner-authorized inspection, mapping, instrument IDs, timestamp semantics, units, adjustment basis and coverage window. Budgets cap each file at 8 MiB, decoded Parquet metadata at 32 MiB, samples at 50,000 rows and expected calendar buckets at 150,000. The report distinguishes missing observed buckets, unusable observed buckets, invalid rows, unresolved calendar or adjustment evidence and incomplete observations. It never asserts historical visibility from a file timestamp. Existing warehouse and reference schemas require no migration.
+
+### Phase 5A.1 independent pre-trade schema 1.0.0
+
+`RiskPolicy`, `TradeProposal`, `RiskContext` and `RiskDecision` are immutable additive contracts. Proposals wrap the existing `OrderIntent` and identify the account and planned entry protection separately. Context carries dated instrument evidence, observed market timestamps, portfolio/account snapshot references, currently working orders, reconciled cash and eligible inventory, and a read-only buy reservation estimate tied to the intent. Amounts use INR Decimal, quantities use integer lots and timestamps normalize to UTC. A missing working-order snapshot is distinct from an explicit empty snapshot.
+
+A decision binds the exact serialized proposal, policy and context with canonical sorted-JSON SHA-256 fingerprints. Its own content fingerprint includes ordered check outcomes, stable reason codes, decision time and authorized quantity. Decisions stop at the first blocking check and carry zero authorized quantity on rejection. No migration is needed for existing intents, persisted backtests or historical artifacts.
+
+### Phase 5A.2 risk schema 1.1.0
+
+`RiskPolicy` adds the required `SizingLimits` fractions for schema `1.1.0`. `RiskContext` adds the per-share entry bound and the decision-scoped `ExposureState`, ordered by instrument and order identity. Its settled cash is reconciled against ledger cash, unsettled cash and per-order reserves. Held rows carry quantity, observed raw market evidence, planned stop and its first eligible availability. Pending rows join active buy quantities by order ID. The simulator reconciles holding coverage with the position ledger and pending reservations with the cash ledger. Plans describe stop-based research exposure.
+
+The `1.1.0` decision includes the requested-intent, policy and context digests, the admitted quantity, stable check reasons and, when calculated, a sizing assessment. The assessment records pre-intent held and pending notionals, planned risk, marked equity, per-share entry assumptions and validated cash quotes in evaluation order. Canonical JSON fingerprints bind this evidence. Legacy `1.0.0` risk inputs and digests retain their prior semantics. No migration of order, accounting or replay artifacts is needed.
+
+### Phase 5B.1 risk schema 1.2.0
+
+Risk policy `1.2.0` retains required sizing limits and enables one or both explicit concentration controls. Classification evidence records instrument, taxonomy and sector identities, a reference SHA-256, effective dates, observed availability and verification status. Return history binds the instrument, timeframe, raw basis and source identity to bounded interval rows with exact endpoints, first eligible availability and fractional simple returns. Input budgets are 4,096 classification records, 501 instrument/timeframe histories and 512 rows per history. These records are caller-supplied attestations. A source hash binds the reference identity without independently verifying the source.
+
+The decision context canonicalizes ordering and omits future-effective classifications and unavailable observations before fingerprinting. The sizing assessment carries sector identity and notional, correlated group members and notional, and peer coefficients with matched observation counts, when evaluated. Policy, context and verdict use the existing canonical fingerprints. Legacy risk schemas retain their previous hashes and behavior. Persisted reference, feature, order, accounting and replay schemas require no migration.
+
+### Phase 5B.2 risk schema 1.3.0
+
+Risk policy `1.3.0` requires sizing and allocation and may configure concentration. Allocation includes a unique budget per strategy identifier, a fixed product group, a nonnegative integer priority, group ceilings and a cash floor. Context holds canonical ownership rows keyed by instrument, strategy and product for holdings, and by order ID for pending buys. Held rows bind quantities and an acquisition-lot digest. Existing exposure and reconciliation rules still determine quantities, reservations and stop inputs. The sizing assessment records strategy and group capital and planned-risk usage and headroom, with the cash floor and exact validated quotes. Fingerprints include the allocation policy, evidence and assessment. Earlier risk schema hashes retain their original fields. Portfolio, replay and execution artifacts require no migration.
+
+### Phase 5C.1 pre-trade schema 1.4.0 and loss journal schema 1.0.0
+
+The pre-trade policy adds mandatory loss limits in schema `1.4.0`. The context binds a loss admission result to the policy, portfolio, cutoff and checkpoint fingerprint. Earlier pre-trade fingerprints retain their original fields. The independent journal stores sequence, previous and current checkpoint digests, current state and transition reason, the last eligible valuation, baseline and peak evidence, latch flags and operator actions. The valuation fingerprint normalizes free and reserved cash for matching across unchanged equity at the same cutoff, while retaining cash balance, unsettled cash, aggregate exposure, valuation diagnostics and P&L evidence from the accounting snapshot. Calendar revisions are selected as of the decision. A future snapshot does not contribute a valuation fingerprint.
+
+Initialize creates a new file exclusively at the verified opening boundary. Restore requires the original policy, portfolio and a matching checkpoint and chain pointer. SQLite commits each transition transactionally. Local journal integrity uses checksums and SQLite recovery under a trusted filesystem. Existing portfolio, replay and calendar artifacts require no migration. Keep the research journal in a local ignored output location.
+
+### Phase 5C.2 governed replay result schema 1.0.0
+
+`GovernedReplayResult` identifies synthetic local enforcement separately from historical warehouse replay. It fingerprints the canonical bounded observation stream, execution and risk policies, decisions, loss transitions, terminal equity and execution report. It reports sampled held plus pending exposure and planned risk. These samples use available valuation and stop evidence. The existing order, fill, historical replay, accountant and loss journal schemas require no migration.
+
+### Phase 5D.1A execution report and replay manifest schema 1.1.0
+
+New execution reports and execution-bearing warehouse manifests include the profile in their fingerprinted metadata. Monitored cancellation failures surface through the execution fault field. Reports lacking an execution profile retain their original serialization, digests and research mode. Warehouse and CLI inspection interpret historical execution without a profile as `historical_unattested` and a run without execution evidence as `signal_only`. New analytics records carry the interpreted scope alongside the original source mode. No migration or artifact rewrite is required.
+
+### Phase 5D.1C execution report schema 1.2.0
+
+A governed run with a committed protection failure emits optional `protection_failures` evidence. It identifies the fill, instrument, strategy, intended stop, failure reason, modeled fill time and recognition cutoff. Initial and current held quantities reconcile to working, inventory-backed stop coverage plus uncovered shares. Working stop coverage describes a reservation, with matching subject to the normal market and liquidity restrictions.
+
+Failure duration uses the recognition-to-resolution interval, or the report cutoff for unresolved exposure. The existing initial protection diagnostic separately measures modeled execution to the first full-bar stop opportunity, liquidation, or observation end. The new evidence includes the durable halt digest when written, failed BUY cancellation identities, and recovery attempt, order, fill and unresolved status. Report fingerprints cover the new payload. Reports without this evidence keep their previous version and serialization. No loss-journal or historical artifact migration is required.

@@ -1,6 +1,7 @@
 """Backward availability joins and exact-interval return pairs for FeatureEngine."""
 
 from collections import deque
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from math import fsum, sqrt
 from typing import NamedTuple
@@ -207,7 +208,7 @@ class AlignmentState:
                             window = self.pairs.setdefault(key, deque(maxlen=spec.periods))
                             window.append((x, y, estimated))
                             moments[cache_key] = (
-                                _moments(window) if len(window) == spec.periods else None
+                                return_pair_moments(window) if len(window) == spec.periods else None
                             )
                         local = moments[cache_key]
                         if local is None:
@@ -229,7 +230,9 @@ class AlignmentState:
         return outcomes
 
 
-def _moments(window: deque[tuple[float, float, bool]]) -> tuple[float, float, float, bool]:
+def return_pair_moments(
+    window: Sequence[tuple[float, float, bool]],
+) -> tuple[float, float, float, bool]:
     x0, y0, _ = window[0]
     mx = fsum(x - x0 for x, _, _ in window) / len(window)
     my = fsum(y - y0 for _, y, _ in window) / len(window)

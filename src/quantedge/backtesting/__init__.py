@@ -57,6 +57,7 @@ from quantedge.backtesting.execution_sim import (
     OutOfRangeFillPricePolicy,
     SimulationExecutionPolicy,
 )
+from quantedge.backtesting.governed_replay import GovernedReplayResult, run_governed_replay
 from quantedge.backtesting.liquidity import (
     BarLiquidityAllocator,
     LiquidityAllocation,
@@ -120,6 +121,7 @@ __all__ = [
     "FillTimingAssumption",
     "FixedBpsSlippageModel",
     "FixedLotSyntheticIntentProposer",
+    "GovernedReplayResult",
     "IndexUniverseSelection",
     "LiquidityAllocation",
     "LiquidityPolicy",
@@ -158,6 +160,7 @@ __all__ = [
     "is_price_aligned_to_tick",
     "resolve_source_identity",
     "run_backtest_replay",
+    "run_governed_replay",
     "validate_authoritative_accounting_policy",
     "validate_authoritative_execution_policy",
     "validate_replay_dataset_and_files",

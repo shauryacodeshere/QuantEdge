@@ -380,8 +380,10 @@ def _summarize(
     ):
         warnings.append("benchmark_cagr_extrapolated_under_one_year")
 
-    if "AUTHORITATIVE" not in run.config.run_mode.value:
+    if "AUTHORITATIVE" not in run.config.run_mode.value or run.has_execution_evidence:
         warnings.append("non_authoritative_research")
+    if run.has_execution_evidence:
+        warnings.append("warehouse_execution_not_risk_attested")
     if ds.contains_synthetic_reference_data or ds.source == "synthetic":
         warnings.append("synthetic_input")
     if any(s.verification.status.value != "VERIFIED" for s in run.config.fee_schedules):
@@ -420,6 +422,7 @@ def _summarize(
         dataset_sha256=ds.snapshot_digest,
         strategy_id=run.config.strategy_id,
         mode=run.config.run_mode.value,
+        execution_scope=run.execution_scope,
         accounting_sha256=run.accounting_fingerprint_sha256,
         execution_sha256=run.execution_fingerprint_sha256,
         equity_sha256=ref.content_sha256,

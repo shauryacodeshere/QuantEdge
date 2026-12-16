@@ -324,3 +324,15 @@ def test_cli_plan_run_status_resume_results(tmp_path, experiment, capsys, monkey
     path.write_text(SyntheticBundle.model_validate(raw).model_dump_json())
     assert main(["experiment-run", *bundle, *registry_args, *warehouse_args]) == 1
     assert len(run_ids) == 1
+
+
+def test_authoritative_experiment_rejects_before_trial_registry(tmp_path, experiment):
+    from quantedge.backtesting import BacktestGovernanceError, ResearchRunMode
+
+    _, spec, inputs, base = experiment
+    replay = spec.replay.model_copy(update={"run_mode": ResearchRunMode.AUTHORITATIVE_BACKTEST})
+    authoritative = spec.model_copy(update={"replay": replay})
+    registry = ExperimentRegistry(tmp_path / "blocked.sqlite")
+    with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
+        next(execute(registry, authoritative, inputs, base, EmaSwingTrendFollowing))
+    assert registry.get(next(trials(authoritative)).trial_id) is None

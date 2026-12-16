@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from quantedge.analytics import BenchmarkInput, PerformanceReport, ReportStore, evaluate
 from quantedge.backtesting import BacktestRunStore, resolve_source_identity, run_backtest_replay
-from quantedge.backtesting.contracts import CorporateActionCoverage, ResearchRunMode
+from quantedge.backtesting.contracts import CorporateActionCoverage
 from quantedge.backtesting.fingerprints import canonical_bytes, digest, verify_run_fingerprints
 from quantedge.market_data import IST, ExchangeCalendar, InstrumentRegistry
 from quantedge.portfolio import SettlementCalendar
@@ -74,7 +74,9 @@ def _verified_result(
     *,
     strategy_digest: str | None = None,
 ) -> tuple[ResultReference, PerformanceReport]:
+    spec.replay.require_supported_execution(execution_requested=True)
     run = BacktestRunStore(root).load_run(run_id)
+    run.config.require_supported_execution(execution_requested=True)
     manifest = run.manifest
     if (
         not verify_run_fingerprints(run)
@@ -100,7 +102,7 @@ def _verified_result(
         execution_sha256=run.execution_fingerprint_sha256,
         accounting_sha256=run.accounting_fingerprint_sha256,
         analytics_sha256=report.identity.logical_sha256,
-        exploratory=spec.replay.run_mode != ResearchRunMode.AUTHORITATIVE_BACKTEST,
+        exploratory=True,
     )
     if expected is not None and reference != expected:
         raise ValueError("Stored result reference differs from verified artifacts.")
@@ -115,6 +117,7 @@ def execute[ConfigT: BaseModel](
     factory: Callable[[ConfigT], Strategy],
 ) -> Iterator[Outcome | SearchEnd]:
     """Yield one outcome at a time. Close the iterator when stopping before exhaustion."""
+    spec.replay.require_supported_execution(execution_requested=True)
     base_payload = base.model_dump(mode="json")
     if (
         digest(base_payload) != spec.base_parameters_sha256

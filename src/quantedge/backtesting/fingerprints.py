@@ -121,6 +121,8 @@ def verify_run_fingerprints(run: BacktestReplayResult) -> bool:
     """Check independently recomputable hashes and report whether a run has a versioned seal."""
     manifest = run.manifest
     execution = run.execution_report
+    if manifest.execution_profile != (None if execution is None else execution.execution_profile):
+        raise BacktestDataError("Replay execution profile mismatch.")
     if (
         execution is not None
         and execution_digest(execution, manifest.execution_policy_digest)

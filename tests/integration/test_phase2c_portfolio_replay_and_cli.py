@@ -1244,8 +1244,16 @@ def test_phase2d_irregular_exposure_and_observation_returns(performance_source):
             "final_positions": (),
         }
     )
+    diagnostic = run.model_copy(
+        update={
+            "execution_report": None,
+            "accounting_report": acct,
+            "execution_fingerprint_sha256": None,
+            "manifest": run.manifest.model_copy(update={"execution_profile": None}),
+        }
+    )
     r = _evaluate_verified_history(
-        run.model_copy(update={"execution_report": None, "accounting_report": acct}),
+        diagnostic,
         rows,
         AnalyticsConfig(frequency="observation", annualization_factor=Decimal(252)),
     )
@@ -1266,7 +1274,7 @@ def test_phase2d_irregular_exposure_and_observation_returns(performance_source):
     missing = rows.copy()
     missing[1] = missing[1].model_copy(update={"gross_exposure": None})
     r2 = _evaluate_verified_history(
-        run.model_copy(update={"execution_report": None, "accounting_report": acct}),
+        diagnostic,
         missing,
         AnalyticsConfig(),
     )
@@ -1393,6 +1401,8 @@ def test_phase2e2a_session_samples_and_gap_recovery(performance_source):
         update={
             "accounting_report": acct,
             "execution_report": None,
+            "execution_fingerprint_sha256": None,
+            "manifest": run.manifest.model_copy(update={"execution_profile": None}),
             "session_bounds": tuple(bounds),
             "closing_valuations": evidence,
         }

@@ -1,6 +1,6 @@
 [project]
 name = "quantedge"
-version = "0.7.0"
+version = "0.8.0"
 description = "Production-oriented quantitative research and automated algorithmic trading platform for Indian financial markets."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

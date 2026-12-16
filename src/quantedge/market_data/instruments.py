@@ -441,9 +441,9 @@ class Instrument(BaseModel):
             return InstrumentTradingStatus.DELISTED
         return status
 
-    def is_active_on(self, as_of: date) -> bool:
+    def is_active_on(self, as_of: date, *, known_as_of_utc: datetime | None = None) -> bool:
         """Return True if instrument is listed and not permanently delisted/merged on `as_of`."""
-        status = self.trading_status_on(as_of)
+        status = self.trading_status_on(as_of, known_as_of_utc=known_as_of_utc)
         return status not in {
             InstrumentTradingStatus.PRE_LISTING,
             InstrumentTradingStatus.DELISTED,
@@ -460,9 +460,11 @@ class Instrument(BaseModel):
             return False
         return spec.is_tradable
 
-    def specification_on(self, as_of: date) -> InstrumentSpecification:
+    def specification_on(
+        self, as_of: date, *, known_as_of_utc: datetime | None = None
+    ) -> InstrumentSpecification:
         """Return the effective InstrumentSpecification on `as_of` or raise."""
-        if not self.is_active_on(as_of):
+        if not self.is_active_on(as_of, known_as_of_utc=known_as_of_utc):
             raise InstrumentNotFoundError(
                 f"Instrument {self.instrument_id} is not active on {as_of.isoformat()}."
             )

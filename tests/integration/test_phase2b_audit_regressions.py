@@ -577,6 +577,50 @@ def test_replay_integration_fingerprints_and_authoritative_policy_gates(tmp_path
     r_10 = _run_with(pol_10bps)
     r_cap = _run_with(pol_cap)
 
+    from quantedge.backtesting import BacktestRunStore
+
+    assert r1.execution_scope == "legacy_exploratory"
+    store = BacktestRunStore(wh_root)
+    store.save_run(r1)
+    assert store.load_run(r1.identity.run_id).execution_scope == "legacy_exploratory"
+    before = store.list_run_ids()
+    relabelled = r1.model_copy(
+        update={
+            "config": r1.config.model_copy(
+                update={
+                    "run_mode": ResearchRunMode.AUTHORITATIVE_BACKTEST,
+                    "allow_synthetic_data": False,
+                }
+            )
+        }
+    )
+    with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
+        store.save_run(relabelled)
+    assert store.list_run_ids() == before
+    assert (
+        store.load_run(r1.identity.run_id).config.run_mode == ResearchRunMode.SYNTHETIC_EXPLORATORY
+    )
+    # A byte-for-byte historical fixture retains its original mode and lacks a risk attestation.
+    import hashlib
+    import json
+
+    historical = relabelled.model_dump(mode="json")
+    old_id = "historical_test_execution"
+    historical["identity"]["run_id"] = old_id
+    historical["manifest"].pop("execution_profile")
+    historical["manifest"]["schema_version"] = "1.0.0"
+    historical["execution_report"].pop("execution_profile")
+    historical["execution_report"]["schema_version"] = "1.0.0"
+    old_payload = json.dumps(historical).encode()
+    old_path = wh_root / "gold" / "backtest_runs" / f"{old_id}.json"
+    old_path.write_bytes(old_payload)
+    old_path.with_suffix(".sha256").write_text(hashlib.sha256(old_payload).hexdigest())
+    loaded = store.load_run(old_id)
+    assert loaded.config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST
+    assert loaded.execution_scope == "historical_unattested"
+    with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
+        store.save_run(loaded)
+    assert old_path.read_bytes() == old_payload
     assert r1.execution_report is not None
     assert r1.execution_report.diagnostics.total_fills >= 1
     assert r1.identity.result_fingerprint_sha256 == r2.identity.result_fingerprint_sha256

@@ -10,11 +10,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from quantedge.backtesting.exceptions import BacktestGovernanceError
 from quantedge.backtesting.execution_sim import (
     AmbiguousIntrabarPolicy,
     SimulationExecutionPolicy,
 )
-from quantedge.backtesting.orders import ExecutionReport
+from quantedge.backtesting.orders import ExecutionProfile, ExecutionReport
 from quantedge.features.contracts import FeatureConfig, FeatureManifest
 from quantedge.market_data import IST, AdjustmentStatus, Timeframe
 from quantedge.portfolio import (
@@ -395,6 +396,18 @@ class BacktestConfig(BaseModel):
                 raise ValueError(acct_reason)
         return self
 
+    def require_supported_execution(self, *, execution_requested: bool = False) -> None:
+        """Gate new execution while retaining historical configuration readability."""
+        if self.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST and (
+            execution_requested
+            or self.execution_policy is not None
+            or self.accounting_policy is not None
+        ):
+            raise BacktestGovernanceError(
+                "AUTHORITATIVE_BACKTEST execution requires governed warehouse integration. "
+                "The current warehouse runner supports authoritative signal-only replay."
+            )
+
     def config_digest(self) -> str:
         """Compute deterministic SHA-256 digest over logical backtest configuration."""
         payload = self.model_dump(mode="json", exclude={"code_revision"})
@@ -516,6 +529,7 @@ class ReproducibilityManifest(BaseModel):
     strategy_config_digest: str = Field(min_length=64, max_length=64)
     backtest_config_digest: str = Field(min_length=64, max_length=64)
     simulation_policy: BacktestSimulationPolicy
+    execution_profile: ExecutionProfile | None = Field(default=None, exclude_if=lambda v: v is None)
     execution_policy: SimulationExecutionPolicy | None = Field(default=None)
     execution_policy_digest: str | None = Field(default=None, min_length=64, max_length=64)
     accounting_policy: AccountingPolicy | None = Field(default=None)
@@ -580,3 +594,34 @@ class BacktestReplayResult(BaseModel):
     execution_fingerprint_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     accounting_report: AccountingReport | None = Field(default=None)
     accounting_fingerprint_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
+    @property
+    def execution_scope(self) -> str:
+        """Label historical records without changing serialized provenance."""
+        if (
+            self.execution_report is not None
+            and self.execution_report.execution_profile is not None
+        ):
+            return self.execution_report.execution_profile.value
+        if self.has_execution_evidence:
+            return "historical_unattested"
+        return "signal_only"
+
+    @property
+    def has_execution_evidence(self) -> bool:
+        return any(
+            item is not None
+            for item in (
+                self.config.execution_policy,
+                self.config.accounting_policy,
+                self.execution_report,
+                self.execution_fingerprint_sha256,
+                self.accounting_report,
+                self.accounting_fingerprint_sha256,
+                self.manifest.execution_policy,
+                self.manifest.execution_policy_digest,
+                self.manifest.accounting_policy,
+                self.manifest.accounting_policy_digest,
+                self.manifest.execution_profile,
+            )
+        )

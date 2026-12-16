@@ -56,6 +56,8 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 - **4D Combined models and ablations.** Compare quantitative-only and sentiment-enhanced models on identical eligible samples, costs and holdouts. Test incremental value, calibration and data-dependency failure paths. Independent risk controls own event-driven exposure restrictions.
 
 ## Phase 5: Independent Risk Management & Operational Safety
+- **v0.8.0 scoped checkpoint.** Phase 5A–5D.1D independently verified for synthetic risk and governed local delivery research. Phase 5D.1E issued a conditional go for that scope. See the [execution matrix](RISK_EXECUTION_MATRIX.md).
+- **Open follow-up.** Resolve delayed closing observations and session handling (F6), persistent recovery and integration (F8), and activation latency and intrabar uncertainty (F9). Non-IOC reservation surplus is tracked separately. Owner-selective accounting remains Phase 5D.2B.
 - Harden `risk` as an independent pre-trade and portfolio gatekeeper: daily loss limits, drawdown circuit breakers, liquidity/spread checks, duplicate-order guards, stale-data rejection, and persistent emergency kill switch.
 - Implement full failure-recovery and fail-closed test suites (`TESTING_POLICY.md`).
 
@@ -94,3 +96,5 @@ Phase 1C.5D shifts immediate work to [real-data acquisition readiness](PROVIDER_
 3. Begin substantive strategy research after securing licensed raw execution prices and point-in-time calendars, lifecycle and corporate-action data and historical constituents. Follow the [research methodology](RESEARCH_METHODOLOGY.md), including licensed forward testing and the untouched holdout.
 
 Provider-independent risk infrastructure can advance while provider responses are pending. Prioritize actual acquisition and validation once authorized samples and adequate permissions arrive. Defer unnecessary synthetic strategy and ML expansion. Provider selection and procurement remain open.
+
+Phases 5A.1 and 5A.2 establish independent pre-trade checks, sizing and aggregate exposure limits on an opt-in backtest admission path. Mandatory coverage of all order paths, concurrent admission and revalidation after fills or state changes remain pending.

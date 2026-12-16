@@ -12,6 +12,7 @@ from pathlib import Path
 from quantedge.backtesting.contracts import BacktestReplayResult
 from quantedge.backtesting.exceptions import BacktestDataError
 from quantedge.backtesting.fingerprints import evidence_digest, verify_run_fingerprints
+from quantedge.backtesting.orders import ExecutionProfile
 from quantedge.portfolio import (
     PortfolioAccountant,
     PortfolioEquitySnapshot,
@@ -45,6 +46,19 @@ class BacktestRunStore:
         safe_id = validate_safe_token(run_id, field_name="run_id")
         return resolve_safe_path(self._runs_dir, f"{safe_id}.equity.sha256")
 
+    @staticmethod
+    def _check_execution_profile(result: BacktestReplayResult) -> None:
+        profile = (
+            None if result.execution_report is None else result.execution_report.execution_profile
+        )
+        if profile != result.manifest.execution_profile or profile not in (
+            None,
+            ExecutionProfile.LEGACY_EXPLORATORY,
+        ):
+            raise BacktestDataError(
+                "Warehouse persistence requires a consistent legacy execution profile."
+            )
+
     def save_run(
         self,
         result: BacktestReplayResult,
@@ -52,6 +66,10 @@ class BacktestRunStore:
         accountant: PortfolioAccountant | None = None,
     ) -> BacktestReplayResult:
         """Atomically persist `result`, complete Parquet equity history, and SHA-256 digests."""
+        result.config.require_supported_execution(
+            execution_requested=result.has_execution_evidence or accountant is not None
+        )
+        self._check_execution_profile(result)
         if result.evidence_sha256 is not None:
             verify_run_fingerprints(result)
         stored = result
@@ -98,7 +116,9 @@ class BacktestRunStore:
             raise BacktestDataError(
                 f"Checksum mismatch for backtest run {run_id!r}: expected {expected}, got {actual}."
             )
-        return BacktestReplayResult.model_validate_json(raw.decode("utf-8"))
+        result = BacktestReplayResult.model_validate_json(raw)
+        self._check_execution_profile(result)
+        return result
 
     def load_equity_history(
         self, run_id: str, *, batch_size: int = 4_096

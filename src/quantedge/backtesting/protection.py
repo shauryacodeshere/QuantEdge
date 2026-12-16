@@ -33,15 +33,26 @@ class ProtectionAudit:
     """One pending entry and exposure per instrument, with bounded interval detail."""
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[str, Decimal, Decimal]] = {}
+        self._entries: dict[str, tuple[str, Decimal, Decimal, Decimal | None]] = {}
         self._held: dict[str, _Exposure] = {}
         self._recent: deque[InitialProtectionInterval] = deque(maxlen=16)
         self._fills = self._peak_quantity = self._recognition = self._latency = 0
         self._never_protected = self._candles = self._confirmed = self._ambiguous = 0
         self._mae = self._possible_mae = Decimal("0")
 
-    def track_entry(self, order: SimulatedOrder, distance: Decimal) -> None:
-        self._entries[order.instrument_id] = order.order_id, distance, order.tick_size
+    def track_entry(
+        self,
+        order: SimulatedOrder,
+        distance: Decimal,
+        *,
+        absolute_stop: Decimal | None = None,
+    ) -> None:
+        self._entries[order.instrument_id] = (
+            order.order_id,
+            distance,
+            order.tick_size,
+            absolute_stop,
+        )
 
     def tracks(self, name: str) -> bool:
         return name in self._entries or name in self._held
@@ -101,11 +112,13 @@ class ProtectionAudit:
         for fill in fills:
             if plan is None or fill.side != OrderSide.BUY or fill.order_id != plan[0]:
                 continue
-            _, distance, tick = plan
+            _, distance, tick, absolute_stop = plan
             stop = ((fill.execution_price - distance) / tick).to_integral_value(
                 rounding=ROUND_FLOOR
             ) * tick
-            held = _Exposure(fill, fill.quantity, stop)
+            held = _Exposure(
+                fill, fill.quantity, absolute_stop if absolute_stop is not None else stop
+            )
             self._held[name] = held
             del self._entries[name]
             self._fills += 1
@@ -135,38 +148,46 @@ class ProtectionAudit:
         self._mae = max(self._mae, held.fill.execution_price - confirmed_low)
         self._possible_mae = max(self._possible_mae, held.fill.execution_price - possible_low)
 
+    @staticmethod
+    def _interval(
+        fill: FillRecord, at: datetime, reason: _ProtectionEnd
+    ) -> InitialProtectionInterval:
+        return InitialProtectionInterval(
+            instrument_id=fill.instrument_id,
+            entry_fill_id=fill.fill_id,
+            entry_quantity=fill.quantity,
+            fill_time_utc=fill.fill_time_utc,
+            recognized_at_utc=fill.recognized_at_utc or fill.visible_to_strategy_at_utc,
+            ended_at_utc=at,
+            end_reason=reason,
+        )
+
     def _close_interval(self, held: _Exposure, at: datetime, reason: _ProtectionEnd) -> None:
         fill = held.fill
         held.awaiting_initial = False
         self._latency = max(self._latency, _microseconds(fill.fill_time_utc, at))
         self._never_protected += int(reason != "stop_eligible")
-        self._recent.append(
-            InitialProtectionInterval(
-                instrument_id=fill.instrument_id,
-                entry_fill_id=fill.fill_id,
-                entry_quantity=fill.quantity,
-                fill_time_utc=fill.fill_time_utc,
-                recognized_at_utc=fill.recognized_at_utc or fill.visible_to_strategy_at_utc,
-                ended_at_utc=at,
-                end_reason=reason,
-            )
-        )
+        self._recent.append(self._interval(fill, at, reason))
 
     def finalize(self, at: datetime) -> ProtectionDiagnostics:
+        recent = self._recent.copy()
+        latency, never_protected = self._latency, self._never_protected
         for name in sorted(self._held):
             held = self._held[name]
             if held.awaiting_initial:
-                self._close_interval(held, at, "observation_ended")
+                recent.append(self._interval(held.fill, at, "observation_ended"))
+                latency = max(latency, _microseconds(held.fill.fill_time_utc, at))
+                never_protected += 1
         return ProtectionDiagnostics(
             entry_fills=self._fills,
             max_unprotected_quantity=self._peak_quantity,
             max_recognition_delay_microseconds=self._recognition,
-            max_initial_exposure_microseconds=self._latency,
-            initial_intervals_without_eligible_stop=self._never_protected,
+            max_initial_exposure_microseconds=latency,
+            initial_intervals_without_eligible_stop=never_protected,
             unprotected_candles=self._candles,
             confirmed_breach_candles=self._confirmed,
             ambiguous_breach_candles=self._ambiguous,
             max_confirmed_adverse_excursion_inr_per_share=self._mae,
             max_possible_adverse_excursion_inr_per_share=self._possible_mae,
-            recent_initial_intervals=tuple(self._recent),
+            recent_initial_intervals=tuple(recent),
         )

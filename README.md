@@ -4,7 +4,14 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.7.0 — Quantitative Research and ML Infrastructure.** The release checkpoint covers Phase 3E.1, Phase 3F.1 and Phase 4A.1A–4A.1C. The CLI identifies it as `phase-4a1-verified-synthetic-ml-research`.
+**v0.8.0 — Verified Synthetic Risk and Governed Delivery Research.** The CLI reports `phase-5d1-verified-synthetic-risk-governance`. The Phase 5D.1E independent audit gave a conditional go for synthetic research, with 453 offline tests and four independently reproduced governed benchmarks. Authoritative real-data execution, real ingestion and archival, paper trading, and live trading remain blocked.
+
+- Independent pretrade evaluation covers position sizing, portfolio exposure, sector and correlation concentration, and strategy capital and risk allocation.
+- Persistent portfolio loss controls support governed synthetic delivery execution, with reservation-aware revalidation of simultaneous orders.
+- The governed simulator restricts each instrument to one verified owner and preserves committed fills when protective orders fail. Conservative recovery uses inventory-backed exits.
+- Named benchmarks distinguish protection eligibility, the first observed opportunity and actual fills. Open integration and timing issues are tracked in the [execution matrix](docs/RISK_EXECUTION_MATRIX.md) and [benchmark evidence](docs/GOVERNED_EXECUTION_BENCHMARK.md).
+
+The v0.7.0 research and ML capabilities are also included.
 
 - Experiment tracking provides bounded parameter search, verified artifacts, resume and Pareto inspection.
 - Walk-forward validation uses trading-session windows, frozen selections and independent out-of-sample folds.
@@ -24,7 +31,7 @@ The existing causal feature engine, strategy plugins, passive baselines and exec
 - **Modular Monolith** with explicit domain boundaries and dependency inversion (`src/quantedge/`).
 - **Multi-Instrument Ready**: Core contracts and instrument definitions accommodate `EQUITY`, `INDEX`, `FUTURE`, and `OPTION` instruments, even while Phase 1 data acquisition focuses on NSE cash equities and indices.
 - **Shared Core Logic**: Backtesting, paper trading, and future live execution share canonical contracts, strategy interfaces, portfolio accounting, and independent risk gates.
-- **Fail-Closed Safety**: Strategies cannot place orders directly; every `OrderIntent` must receive an explicit `RiskDecision` approval before execution; uncertainty rejects rather than trades.
+- **Fail-Closed Safety**. Governed synthetic entries require a current independent risk approval. The execution report identifies the governed, partial-risk or legacy exploratory profile.
 - **Strict Temporal & Financial Integrity**: Explicit distinction between `event_time`, `availability_time`, and `processing_time`; `Decimal`-based monetary accounting (no unrestricted `float` arithmetic for cash, prices, or PnL).
 
 ---

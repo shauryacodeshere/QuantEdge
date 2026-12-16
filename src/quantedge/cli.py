@@ -646,7 +646,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-4a1-verified-synthetic-ml-research",
+        "phase": "phase-5d1-verified-synthetic-risk-governance",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2151,6 +2151,7 @@ def _run_backtest_validate_config(args: argparse.Namespace) -> int:
             {
                 "status": "ok",
                 "config_valid": True,
+                "validation_scope": "signal_only",
                 "config_digest": cfg.config_digest(),
                 "config": cfg.model_dump(mode="json"),
                 "warehouse_check": snap_ref_data,
@@ -2226,6 +2227,8 @@ def _run_backtest_replay_synthetic(args: argparse.Namespace) -> int:
                 "run_id": res.identity.run_id,
                 "result_fingerprint_sha256": res.identity.result_fingerprint_sha256,
                 "persisted": bool(args.persist),
+                "run_mode": res.config.run_mode.value,
+                "execution_scope": res.execution_scope,
                 "diagnostics": res.diagnostics.model_dump(mode="json"),
                 "signals_emitted": len(res.signals),
                 "network_contacted": False,
@@ -2254,6 +2257,8 @@ def _run_backtest_inspect_run(args: argparse.Namespace) -> int:
             payload = {
                 "status": "ok",
                 "identity": res.identity.model_dump(mode="json"),
+                "run_mode": res.config.run_mode.value,
+                "execution_scope": res.execution_scope,
                 "manifest": res.manifest.model_dump(mode="json"),
                 "replay_state": res.replay_state.model_dump(mode="json"),
                 "network_contacted": False,
@@ -2302,6 +2307,7 @@ def _run_backtest_diagnostics(args: argparse.Namespace) -> int:
                 "status": "ok",
                 "run_id": res.identity.run_id,
                 "result_fingerprint_sha256": res.identity.result_fingerprint_sha256,
+                "execution_scope": res.execution_scope,
                 "clock": res.replay_state.clock.model_dump(mode="json"),
                 "diagnostics": res.diagnostics.model_dump(mode="json"),
                 "sample_signals": [s.model_dump(mode="json") for s in res.signals[:10]],

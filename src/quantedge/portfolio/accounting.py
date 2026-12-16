@@ -346,6 +346,10 @@ class PortfolioAccountant:
         """Return ordered fill-level `TransactionCostBreakdown` records."""
         return tuple(self._cost_breakdowns)
 
+    def admitted_order_product(self, order_id: str) -> ProductType | None:
+        """Return the product recorded when accounting admitted the order."""
+        return self._order_products.get(order_id)
+
     def position_for(self, instrument_id: str) -> int:
         """Return authoritative held shares for `instrument_id`."""
         return self._positions.quantity_for(instrument_id)
@@ -393,6 +397,16 @@ class PortfolioAccountant:
             if prev is None or q.observed_at_utc >= prev.observed_at_utc:
                 self._latest_quotes[q.instrument_id] = q
 
+    def buy_reservation_price(
+        self, *, reference_price: Decimal, order_type: OrderType, limit_price: Decimal | None
+    ) -> Decimal:
+        """Return the per-share price underlying the buy cash reservation."""
+        if order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and limit_price is not None:
+            return limit_price
+        return reference_price * (
+            Decimal("1") + self._policy.slippage_reserve_bps / Decimal("10000")
+        )
+
     def estimate_buy_reservation(
         self,
         *,
@@ -405,11 +419,9 @@ class PortfolioAccountant:
         product_type: ProductType,
     ) -> Decimal:
         """Compute conservative cash needed for buy consideration + buffer + est. fees."""
-        if order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT) and limit_price is not None:
-            px_bound = limit_price
-        else:
-            factor = Decimal("1") + self._policy.slippage_reserve_bps / Decimal("10000")
-            px_bound = reference_price * factor
+        px_bound = self.buy_reservation_price(
+            reference_price=reference_price, order_type=order_type, limit_price=limit_price
+        )
         est_notional = round_inr(px_bound * Decimal(quantity))
         est_fees = self._cost_engine.estimate_max_buy_fee(
             instrument_id=instrument_id,
@@ -555,12 +567,17 @@ class PortfolioAccountant:
         lot_size: int,
         trading_date: date,
         product_type: ProductType | None = None,
+        reservation_only: bool = False,
     ) -> int:
         """Return affordable quantity `<= desired_quantity` given available + reserved cash."""
         if desired_quantity <= 0 or execution_price <= Decimal("0") or lot_size <= 0:
             return 0
         prod = product_type or self._order_products.get(order_id, self._policy.default_product_type)
-        max_cash = self._cash.max_spendable_for_buy(order_id)
+        max_cash = (
+            self._cash.reserved_for_order(order_id)
+            if reservation_only
+            else self._cash.max_spendable_for_buy(order_id)
+        )
         notional_full = round_inr(execution_price * Decimal(desired_quantity))
         full_cost = self._cost_engine.compute_fill_cost(
             order_id=order_id,
@@ -621,6 +638,7 @@ class PortfolioAccountant:
         reservation_key: str | None = None,
         remaining_group_sell_qty: int | None = None,
         raise_on_failure: bool = True,
+        reservation_only: bool = False,
         _fault_injection_hook: Callable[[str], None] | None = None,
     ) -> AtomicFillOutcome:
         """Atomically compute fees and commit cash & position updates with full rollback."""
@@ -647,10 +665,12 @@ class PortfolioAccountant:
                 lot_size=lot_size,
                 trading_date=trading_date,
                 product_type=prod,
+                reservation_only=reservation_only,
             )
             if max_aff < quantity:
                 if (
-                    self._policy.overrun_fill_policy == CashOverrunFillPolicy.REJECT_FILL
+                    reservation_only
+                    or self._policy.overrun_fill_policy == CashOverrunFillPolicy.REJECT_FILL
                     or max_aff == 0
                 ):
                     self._cash_overrun_events += 1
@@ -940,6 +960,45 @@ class PortfolioAccountant:
             self._latest_snapshot = snap
         return snap
 
+    def matches_valuation_quote(
+        self,
+        instrument_id: str,
+        price: Decimal,
+        available_at_utc: datetime,
+    ) -> bool:
+        quote = self._latest_quotes.get(instrument_id)
+        return (
+            quote is not None and quote.price == price and quote.observed_at_utc == available_at_utc
+        )
+
+    def entry_risk_state(self) -> tuple[object, ...]:
+        """Current economic state relevant to an already reserved simulator entry."""
+        return (
+            self._cash.total_cash,
+            self._cash.unsettled_cash,
+            self._cash.cumulative_transaction_costs,
+            tuple(sorted(self._latest_quotes.items())),
+            self._positions.open_positions(),
+        )
+
+    def risk_valuation(
+        self, *, as_of_utc: datetime, max_quote_age_seconds: int
+    ) -> PortfolioEquitySnapshot | None:
+        """Value current balances with fresh eligible marks without appending equity history."""
+        at = _require_utc(as_of_utc, "as_of_utc")
+        if self.latest_equity_snapshot.snapshot_time_utc > at or any(
+            entry.timestamp_utc > at
+            for entries in (self._cash.entries, self._positions.entries)
+            for entry in entries
+        ):
+            return None
+        max_age = min(max_quote_age_seconds, self._policy.max_stale_valuation_seconds)
+        for position in self._positions.open_positions():
+            quote = self._latest_quotes.get(position.instrument_id)
+            if quote is None or not 0 <= (at - quote.observed_at_utc).total_seconds() <= max_age:
+                return None
+        return self.value_portfolio(as_of_utc=at, record=False)
+
     def compute_sized_quantity(
         self,
         *,
@@ -1168,6 +1227,10 @@ class PortfolioAccountant:
             "costs_len": len(self._cost_breakdowns),
             "costs_hasher": self._costs_hasher.copy(),
             "order_products": dict(self._order_products),
+            "latest_quotes": dict(self._latest_quotes),
+            "orders_admitted": self._orders_admitted,
+            "orders_rejected_admission": self._orders_rejected_admission,
+            "unsettled_cash_blocks": self._unsettled_cash_blocks,
             "fills_applied": self._fills_applied,
             "fills_rejected_duplicate": self._fills_rejected_duplicate,
             "fills_rejected_insufficient_cash": self._fills_rejected_insufficient_cash,
@@ -1187,6 +1250,10 @@ class PortfolioAccountant:
         hasher_snap: Any = snapshot["costs_hasher"]
         self._costs_hasher = hasher_snap.copy()
         self._order_products = dict(cast(dict[str, ProductType], snapshot["order_products"]))
+        self._latest_quotes = dict(cast(dict[str, MarketValuationQuote], snapshot["latest_quotes"]))
+        self._orders_admitted = cast(int, snapshot["orders_admitted"])
+        self._orders_rejected_admission = cast(int, snapshot["orders_rejected_admission"])
+        self._unsettled_cash_blocks = cast(int, snapshot["unsettled_cash_blocks"])
         self._fills_applied = cast(int, snapshot["fills_applied"])
         self._fills_rejected_duplicate = cast(int, snapshot["fills_rejected_duplicate"])
         self._fills_rejected_insufficient_cash = cast(

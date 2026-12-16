@@ -150,6 +150,7 @@ class AnalyticsImplementation(Contract):
 
 
 class AnalyticsInputManifest(Contract):
+    execution_scope: str | None = Field(default=None, exclude_if=lambda v: v is None)
     implementation: AnalyticsImplementation | None = None
     replay_integrity: Literal["verified", "legacy_unverified"] | None = None
     run_id: str

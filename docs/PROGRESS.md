@@ -412,3 +412,135 @@ Verification passed with 311 offline tests and 14 focused sample and gate tests.
 ## Post-Phase 1C.5D research decisions
 
 Documented the acquisition sequence, chronological partitions, strategy stability screens, provisional risk controls and ML/news evidence requirements. Recorded the owner-reported Global Datafeeds paper-trading restriction. FYERS restrictions, pending Upstox and NSE enquiries, raw-price access and point-in-time reference evidence remain relevant to pilot readiness. The documented thresholds apply to research. Existing operational gates remain in force. The offline test baseline is 311.
+
+## Phase 5A.1 — independent pre-trade validation
+
+Existing portfolio sizing, fee/slippage estimates, settlement-aware available cash and long-inventory reservations remain the accounting authority. The simulator already enforces dated instrument rules, lot and tick alignment, working-order lifecycle, coordinated exits, causal fills and rechecks against current reservations.
+
+The independent evaluator now fingerprints immutable policies, portfolio proposals, decision-scoped inputs and verdicts. It validates supported single-leg backtest orders, causal account evidence, fresh observed raw entry prices, planned protection and portfolio reservation capacity. Backed exits can use verified unreserved shares without an entry quote, with optional whole-lot quantity reduction. In the synthetic checks, ₹1,100 available cash covered a ₹1,002 reserve. ₹1,001.99 failed the same check. A 30-share protective sell reduced to 20 eligible shares in the opt-in simulation.
+
+The opt-in simulator path builds a current snapshot and delegates to ordinary submission after the independent check. Existing concentration caps can still reject a risk-approved order. The adapter scans accounting and order history to reject retroactive snapshots. Existing strategy, managed and paired order paths have their original admission behavior. Carrying approvals across a time boundary, durable idempotency, concurrent admission, fill-driven revalidation and full exposure and sizing policies remain open. This work adopts no live risk thresholds.
+
+A synthetic loop of 10,000 pure decisions took 0.577 seconds, about 58 microseconds per decision. This measures evaluation and fingerprinting on fixed validated inputs. Snapshot capture and execution were outside the timed loop.
+
+Verification passed with 333 offline tests, including a focused run of 28 risk, architecture and operational-gate tests. Ruff lint and formatting, Mypy across 135 source files, offline lock consistency and Git diff checks passed. The full suite emitted the existing Joblib physical-core detection warning. Real ingestion and archival, authoritative research, paper-use restrictions and live execution remain gated.
+
+## Phase 5A.2 — independent position sizing and exposure
+
+Policy schema `1.1.0` adds explicit research limits for planned trade risk, instrument and gross exposure, and combined risk. The evaluator sizes down to whole lots using current raw marks, checked stop plans, remaining buy shares and settlement-aware cash. It quotes existing accountant fees and slippage for the exact candidate quantities and fingerprints the sizing inputs and outcomes. The opt-in simulator passes the allowed quantity into ordinary admission and retains the earlier accounting safeguards.
+
+For ₹10,000 equity and ₹120 planned trade risk, a buffered entry of ₹100.25 and ₹95 stop reduce a requested 43 shares to 20 in five-share lots. A partial fill can leave ₹1,000 of holdings and ₹1,002.50 of pending consideration. Both consume exposure headroom, while the cash reserve is counted once in spendable cash. With a synthetic ₹2 fee, free cash of ₹1,001.99 funds five shares at ₹100 in five-share lots. ₹501.99 funds none.
+
+The focused risk, accounting, architecture and operational checks passed 73 tests. Two fixed synthetic loops of 10,000 independent evaluations with fingerprinting took 1.027 seconds for risk-limited sizing and 1.065 seconds for cash-limited sizing. Snapshot capture, actual fee-engine work and simulator submission were outside the timed loops. Existing strategy replay stays on its current path. Stop activation, stale approvals, concurrent submissions, partial-fill revalidation and mandatory risk integration remain open.
+
+Full verification passed with 351 offline tests and the existing Joblib physical-core detection warning. Ruff lint and formatting, Mypy across 136 source files, offline lock consistency and Git whitespace checks passed. Authoritative research, real ingestion and archival, paper restrictions and live execution remain gated. The package remains v0.7.0.
+
+## Phase 5B.1 — portfolio concentration and correlated risk
+
+Explicit research policy `1.2.0` adds point-in-time sector concentration and direct positive Pearson exposure limits to opt-in pre-trade admission. The evaluator combines reconciled holdings and pending buy remainders, matches observed returns on both endpoints and applies the strictest whole-lot limit before the accountant reserves cash. Unusable evidence blocks new exposure. Inventory-backed exits keep their existing checks.
+
+In the fixture with ₹10,000 equity, ₹500 already held in the target and ₹1,500 held or pending in a positively correlated sector peer, both groups start at ₹2,000. At ₹100 per share in five-share lots, the 30% sector limit allows ten more shares and the 25% correlation limit allows five. The final decision authorizes five. A negatively correlated ₹1,000 holding contributes no offset.
+
+The focused suite passed 58 tests including the architecture boundary. With 60 intervals per instrument, a 50-instrument context held 3,000 rows and evaluated 49 pairs. Context construction took 1.28 ms and median decision time including fingerprinting over ten evaluations was 7.26 ms. A single bounded 500-instrument assessment held 30,000 rows and evaluated 499 pairs. Context construction took 13.57 ms and the decision took 113.07 ms. Whole-process peak RSS was 130.5 MiB and 187.0 MiB respectively, including interpreter, test imports and fixture storage. The timings exclude evidence acquisition and execution admission.
+
+Correlation estimates provide no assurance of future diversification. The simulator still needs eligible caller-supplied classifications and returns. Protection activation, stale approval, concurrent admission, partial-fill revalidation and mandatory integration remain open.
+
+Full verification passed with 367 offline tests in 55.14 seconds and the existing Joblib physical-core detection warning. Ruff lint and formatting, Mypy across 137 source files, offline lock consistency and Git whitespace checks passed. Operational gates remain in force. Package version remains v0.7.0.
+
+## Phase 5B.2 — strategy capital and planned-risk allocation
+
+Research policy `1.3.0` applies strategy and product-group limits and a minimum settled cash reserve through the existing independent evaluator. The simulator joins surviving acquisition lots to their originating buy orders and attributes pending buys through order identity and ledger reservations. The deterministic same-cutoff batch gives each intent the account left by earlier submissions. It orders exits first, then uses numeric priority and stable strategy and intent identifiers. Existing portfolio limits and execution reservations remain in force.
+
+On ₹10,000 equity, a strategy with a 15% capital ceiling and ₹500 already used has ₹1,000 headroom. At ₹100 a share, a ₹2 fee and five-share lots, it can add five shares. A peer's ₹1,002 pending reserve counts toward their shared group and leaves ₹1,098 headroom under a 21% group capital ceiling, enough for ten more shares on those terms. A 95% settled cash floor leaves ₹500 for entry, which cannot fund the smallest ₹502 order.
+
+The 103 focused tests covered risk, accounting, attribution, ordering and existing operational gates. A bounded batch processed 100 intents from five strategies across 50 synthetic instruments in 0.1091 seconds, including simulator reservations and decision fingerprints. It approved 63, reduced five and rejected 32, with 68 orders admitted. Reconciled reservations were ₹649,781.48 and settled cash remaining was ₹350,218.52. Whole-process peak RSS was 129.7 MiB, including interpreter and fixtures. This benchmark did not execute fills.
+
+Unknown ownership blocks new allocated exposures. Inventory-backed exits retain the existing account-level rules. Protection activation, stale approvals, concurrent admission, partial-fill revalidation and mandatory execution-path integration remain open.
+
+Full verification passed with 381 offline tests in 57.49 seconds and the existing Joblib physical-core detection warning. Ruff lint and formatting across 222 files, Mypy across 138 source files, offline lock consistency and Git whitespace checks passed. Operational gates remain in force. Package version remains v0.7.0.
+
+## Phase 5C.1 — portfolio loss limits and kill switch
+
+Research policy `1.4.0` adds daily and weekly loss halts, drawdown warnings and review, and a latched emergency halt. The monitor uses verified calendar boundaries, accounting equity, and a separate durable journal. New buys require the same-cutoff loss evidence on the opt-in simulator route. Cancelling buy remainders is explicit and preserves inventory-backed protective exits. Reset requires an authorized operator, recovered fresh equity, cleared period latches and no pending buys, and preserves the high-water mark.
+
+In the two-session accounting fixture, opening equity of ₹11,000 fell by ₹160 plus actual sale fees by the first close. The next opening mark reduced equity by another ₹115. The 2% weekly limit halted new exposure while the daily loss stayed below 2%. The threshold fixture also verified that a decline from ₹10,000 to ₹9,000 triggered the 10% hard halt on the exact boundary.
+
+The 119 focused checks passed. A bounded five-session benchmark committed 1,005 observations with checkpoint fingerprints in 0.612 seconds, about 1,642 observations per second. Restore took 0.38 ms. The journal occupied 2.52 MiB and whole-process peak RSS was 101.5 MiB. The benchmark timed loss monitoring, SQLite commits and decision evidence without submitting orders.
+
+The caller still supplies valuation cadence and executes the separate cancellation action. Protection activation, stale approvals, concurrent admission, partial-fill revalidation, strategy ownership and mandatory execution-path integration remain open.
+
+Full verification passed with 397 offline tests in 55.15 seconds and the existing Joblib physical-core detection warning. Ruff lint and formatting across 224 files, Mypy across 139 source files, offline lock consistency and Git whitespace checks passed. Operational gates remain enforced. The package remains v0.7.0.
+
+## Phase 5C.2 — governed synthetic execution
+
+The synthetic governed replay binds sizing, concentration, allocation and loss controls to one simulator. It serializes approval through reservation, checks outstanding IOC entries again before matching, and cancels invalidated or unfilled quantities. A recognized partial fill receives a stop for its actual quantity at recognition. The simulator rejects foreign owner exits and unprotected direct cancellation. An observed halt cancels outstanding buys through the simulator lifecycle and keeps stops eligible. The [execution matrix](RISK_EXECUTION_MATRIX.md) documents the audited paths, enforcement, legacy isolation and remaining blockers.
+
+The repeated two-strategy crash fixture processed 254 batches and 508 candles in 0.242 and 0.244 seconds. The first pass handled about 2,099 candles per second. Whole-process peak RSS was 130.0 MiB. One intent was approved, one was reduced by the correlation cap and one was rejected for an unconfigured strategy. The simulator cancelled one IOC remainder and one competing entry whose approval became stale after the first fill changed the account. Peak sampled exposure was ₹2,506.25 and peak sampled planned risk was ₹131.25.
+
+Five shares entered at ₹100 with a ₹95 stop and exited after an overnight gap at ₹40. The gross loss was ₹300 against ₹25 of planned stop-distance loss at the actual entry price. ₹18.98 in charges brought net realized loss to ₹318.98 and triggered a hard drawdown halt. Recognition and initial stop eligibility each took 60 seconds from the fill. A ₹9 per-share adverse excursion in the uncovered candle was possible and none was confirmed. A separate delayed-observation test measured 120 seconds to initial eligibility. The repeated benchmark fingerprint was `2c7be59573dbc0b1a79d701de31601c0a60df75a6e864544294509e9cce370e0`.
+
+All 409 offline tests passed in 55.12 seconds, including 131 focused checks. Ruff lint and formatting across 227 files, Mypy across 140 source files, offline lock consistency and Git whitespace checks passed. The full suite emitted the existing Joblib physical-core detection warning.
+
+The governed profile supports single-owner delivery positions. It preserves historical managed, coordinated and intraday replay as separate paths. Governed mixed-owner holdings require owner-selective lot accounting. Broker acknowledgments, order and position recovery, higher-resolution protection evidence, and mandatory integration into the warehouse replay and managed intraday paths remain open. Operational gates remain enforced and the package remains v0.7.0.
+
+## Phase 5D.1A — risk enforcement boundary remediation
+
+Reproduced F1 with a custom proposer on a verified warehouse replay fixture. Before remediation the proposer ran and an authoritative execution result was persisted. Reproduced F5 with a loss-only simulator. It accepted a direct buy under a recorded emergency halt and filled a pending DAY buy after that halt became known.
+
+Authoritative warehouse execution now fails before replay or persistence. Verified signal-only replay and explicitly labelled exploratory execution remain available. Experiment and walk-forward consumers reject authoritative execution and reuse. Reports identify legacy exploratory, partial-risk and fully governed execution, and interpret earlier artifacts without rewriting their provenance. The simulator blocks monitored buys when it cannot verify the loss checkpoint and attempts lifecycle cancellation of pending buys. An injected cancellation failure preserved the working buy and its reserve while an inventory-backed stop filled correctly. Risk-aware entry paths reject hypothetical stop claims unless the order, ledger and market evidence support them.
+
+Three prior opt-in test expectations accepted hypothetical protection as execution evidence. Their replacements preserve the sizing and allocation assertions but require rejection when protection cannot be verified. Separate tests cover acceptance with matching stop and reservation evidence. The analytics diagnostics fixtures explicitly clear profile metadata when discarding execution evidence.
+
+Full governed warehouse execution remains a release blocker. Findings F2, F3, F4, F6, F7, F8 and F9 remain open. See the [execution matrix](RISK_EXECUTION_MATRIX.md).
+
+Verification passed with 418 offline tests in 59.06 seconds, including 149 focused checks. Ruff lint and formatting across 228 files, Mypy across 140 source files, offline lock consistency and tracked and untracked Git whitespace checks passed. The full suite emitted the existing Joblib physical-core detection warning. Operational and licensing gates remain enforced. The working version is v0.7.0 at checkpoint 75733cd with local changes.
+
+## Phase 5D.1B — co-batched order revalidation
+
+Reproduced F2 on the Phase 5D.1A checkout. The crash fixture authorized two buys, filled the first and cancelled the peer as invalid loss evidence. The loss checkpoint comparison and exact economic-state equality treated recognized cash, fees and positions from an authorized sibling as unexpected changes. Instrument sorting determined who got that first opportunity.
+
+The governed matcher now verifies the opening book, tracks simulator-controlled changes, and rechecks the complete policy at each candidate. It excludes the candidate from pending exposure, restores its own reserve once in the evaluation view and still restricts actual settlement to that reserve. Previously available marks support the recognition-time projection. Chronological modeled times take priority, followed by risk-reducing exits and admission sequence. Risk limits can still bind after an earlier fill. At a 15% correlation cap on ₹10,000 equity, the first five shares and the second ten fit before fees. The first fill's charges lower the basis enough to reduce the second to five shares.
+
+The repeated 254-batch and 508-candle crash scenario took 0.278 and 0.297 seconds, about 1,829 candles per second on the first run, at 127.7 MiB peak process RSS. One buy intent was approved, one was reduced and one was rejected before creating an order. Four orders were admitted, including stops for both positions. The peer filled ten shares and retained its active stop. The original entry filled five shares, cancelled its IOC remainder, and later exited all five after the gap. Net realized P&L was −₹318.98, net unrealized P&L was ₹198.61, charges were ₹20.37 and terminal equity was ₹9,879.63. Peak sampled exposure was ₹2,506.25 and peak planned risk was ₹250 as the peer's mark rose above its stop. The portfolio moved from normal to drawdown review. The same gap realized the original loss, while the filled peer's unrealized gain changed the portfolio-level outcome from the baseline hard halt. Repeat fingerprint was `d8b86f44035c51eaf1663e63a8a7f0dc8ba8bb8f982ebf49766f0d4d83d83291`.
+
+The governed subset and legacy boundaries remain scoped as documented in the [execution matrix](RISK_EXECUTION_MATRIX.md). F3, F4, F6, F7, F8 and F9 remain open. The benchmark is evidence for this F2 scenario and does not close F7.
+
+Verification passed with 427 offline tests in 56.74 seconds, including 130 focused checks. Ruff lint and formatting across 228 files, Mypy across 140 source files, offline lock consistency and Git whitespace checks passed. The full suite emitted the existing Joblib physical-core detection warning. The package remains v0.7.0 at checkpoint 75733cd with local changes.
+
+## Phase 5D.1C — protective order failure and exposure recovery
+
+Reproduced F3 with an internal stop-installation exception and a genuine stop rejection after a committed fill. Both raised out of matching despite the retained BUY fill, inventory and charges. A same-session suspension learned at recognition could also suppress the earlier fill. The governed matcher now evaluates instrument status at each causal boundary and reports failed protection against the committed fill. It halts new entries, journals the emergency and attempts lifecycle cancellation of pending buys. Failed cancellations preserve their reserves and require explicit retry.
+
+The bounded recovery path can prepare one owner-scoped market exit for uncovered, unreserved shares following a later eligible observation. Subsequent matching uses normal liquidity, lot and inventory rules. Existing stops survive and can continue to protect their reserved quantity. Inventory left by insufficient liquidity, suspension or a failed transaction stays visible. Recovery never resets the emergency halt.
+
+The six-candle fixture committed five shares at ₹100, cancelled the entry remainder and failed to install the ₹95 stop. Coverage at recognition was zero of five shares. One recovery exit was submitted on a later cutoff, could not match on a zero-volume candle and ultimately sold five at ₹93. The position was uncovered for 180 seconds from modeled entry to modeled exit, and for 180 seconds from failed protection to exit recognition. Confirmed maximum adverse excursion was ₹7 per share. The entry-candle low implied a possible ₹9 excursion with unknown intrabar ordering. Net realized P&L was −₹54.09 after ₹19.09 in charges on a ₹35 gross loss. Terminal equity was ₹9,945.91, with ₹447.11 in unsettled sale proceeds and zero terminal shares. The loss state moved from normal to emergency halt and stayed there after the exit.
+
+Two runs took 0.0157 and 0.0113 seconds with 133.0 MiB peak whole-process RSS. Replay fingerprint was `4d74db7804435afa4862fa6851ff70d6af3bba7f582e64094d86eaec92f8adfc` on both runs. Execution and accounting fingerprints also matched. The benchmark is a local synthetic failure fixture.
+
+See the [execution matrix](RISK_EXECUTION_MATRIX.md). F4, F6, F7, F8 and F9 remain open. Broker-native protection, persisted order and inventory recovery, authoritative execution and higher-resolution sequencing remain out of scope.
+
+Verification passed with 140 focused checks and 442 offline tests in 57.35 seconds. Ruff lint and formatting across 229 files, Mypy across 140 source files, offline lock consistency and Git whitespace checks passed. The full suite emitted the existing Joblib physical-core detection warning. The package remains v0.7.0 at checkpoint 75733cd.
+
+## Phase 5D.1D — strategy ownership and benchmark evidence
+
+Reproduced F4 in the legacy exploratory path. Two strategies bought five shares each at ₹100. The second strategy's SELL consumed the first strategy's FIFO lot. At a ₹95 planned stop, the retained attribution incorrectly removed ₹500 capital and ₹25 planned risk from the first strategy and left the same amounts on the selling strategy. Governed delivery now reconciles active reservations and recognized acquisitions to one owner before admission and matching. It blocks foreign exits and retains backed same-owner protection and recovery. The existing flat-entry rule continues to block governed scale-ins.
+
+Reproduced F7 on the pre-change checkout. The four-batch default took 344 minutes of modeled time to the first observed eligible stop bar. The 254-batch run took one minute. Earlier populated-run fingerprints and measurements did not describe the sparse fixture. The [benchmark evidence](GOVERNED_EXECUTION_BENCHMARK.md) supersedes those comparisons and records four explicitly named two-run scenarios with matched replay, execution and accounting fingerprints.
+
+The sparse, intermediate and delayed crash scenarios each ended at ₹9,879.63 equity and retained the peer's protected ten shares. The delayed scenario first observed an eligible bar 240 seconds after modeled entry, with the bar opening at 120 seconds. The protection-failure scenario liquidated the five uncovered shares and ended at ₹9,945.91 with the emergency halt still active. Peak process RSS across the eight runs was 133.2 MiB.
+
+F6, F8 and F9 remain open. Phase 5D.2B retains owner-selective accounting. See the [execution matrix](RISK_EXECUTION_MATRIX.md) for the local governed scope and the outstanding execution restrictions.
+
+Verification passed with 151 focused checks and 453 offline tests in 57.63 seconds. Ruff lint and formatting across 232 files, Mypy across 140 source files, offline lock consistency and Git whitespace checks passed. The full suite emitted the existing Joblib physical-core detection warning. The package remains v0.7.0 at checkpoint 75733cd.
+
+## v0.8.0 — Verified Synthetic Risk and Governed Delivery Research
+
+The `phase-5d1-verified-synthetic-risk-governance` checkpoint covers independent pretrade evaluation, position sizing and portfolio exposure limits, sector and correlation concentration controls, strategy capital and risk allocation, and persistent loss controls. Governed synthetic delivery adds reservation-aware simultaneous order revalidation, protection failure handling with conservative recovery and verified single-owner instrument restrictions. The four governed benchmark fixtures retain their original evidence and fingerprints. [Benchmark results](GOVERNED_EXECUTION_BENCHMARK.md)
+
+Phase 5D.1E gave a **conditional go** for the scoped synthetic release. The independent audit passed 453 offline tests, 142 focused unit tests and 30 focused integration tests, reproduced all four benchmark scenarios and found zero Critical or High release blockers in the scoped governed simulator. It verified F1, F2, F3 and F7 as fixed and F4 and F5 as safely contained.
+
+F6 covers delayed closing observations and session handling. F8 covers persistent recovery and integration limitations. F9 covers protection activation latency and intrabar uncertainty. All three remain open. Non-IOC reservation surplus is tracked separately. Phase 5D.2B retains owner-selective accounting. The partial-risk profile retains raw admission, DAY gap-up fills without the governed entry cap, and caller-driven valuation. Profile evidence cannot promote partial-risk execution to the fully governed or authoritative scope. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+The release covers research with synthetic data. Authoritative real-data execution, real ingestion and archival, paper trading and live trading remain gated.
+
+Release verification passed with 453 offline tests in 57.28 seconds and 12 focused operational-gate checks. Ruff lint and formatting across 233 files, Mypy across 140 source files, offline lock verification and installation, and Git whitespace checks passed. The full suite emitted the existing Joblib core-detection warning. The CLI reported v0.8.0 and the expected phase. Local health-check confirmed research mode with real ingestion and archival disabled. The release review covered 53 files, including the existing audit work. Credentials and local artifacts are excluded, and the Git index is empty at `75733cd`.

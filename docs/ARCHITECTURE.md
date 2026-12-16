@@ -312,3 +312,51 @@ The offline research layer registers Phase 4A.1B artifacts by identity in a loca
 Provider evidence, sample inspection, cross-source comparison and the inert pilot checklist live in the quality layer. The inspector reuses canonical candle validation, exchange session buckets and corporate-action contracts. It has no authentication, provider transport or warehouse writer. See [Provider Readiness](PROVIDER_READINESS.md).
 
 Keep provider selection open behind the existing acquisition ports and canonical data contracts. Independent risk infrastructure can advance while licensed data and dated reference evidence are pending. See the [acquisition sequence](ROADMAP.md).
+
+### Phase 5A.1 independent risk boundary
+
+Portfolio proposals pass through a read-only evaluator in `risk`. Its dependencies are core, market data and portfolio contracts. The opt-in simulator entry point `submit_pretrade_checked` builds account evidence from current ledger and working-order state, runs the evaluator, and submits the approved quantity through ordinary simulation. Risk decisions never replace execution reservations or fill-time checks. Existing strategy replay, managed exits and paired exits remain on their original paths.
+
+### Phase 5A.2 independent sizing boundary
+
+The simulator supplies a read-only account and exposure snapshot and the accountant's reservation quote for each quantity requested by `risk`. The evaluator applies entry risk, aggregate exposure and cash limits independent of strategy sizing. The simulator submits the resulting whole-lot quantity through ordinary admission. Filled shares come from the position ledger. Working buy quantities come from the simulator order lifecycle. Cash reserves come from the cash ledger. The evaluated plans and quoted costs are fingerprinted with the decision. No approval is held across a later decision, and the opt-in path does not make every submission or fill risk-aware.
+
+### Phase 5B.1 portfolio concentration
+
+The opt-in simulator accepts point-in-time classification and return evidence from the research caller. Risk binds eligible evidence to the existing immutable decision context, reuses its held and pending exposure aggregation and applies the additional limits before quoting the final quantity through the accountant. Pearson uses the centered return-pair moments shared with feature alignment. The target window is indexed once, then each exposed peer is matched and evaluated once. The decision does not build a covariance matrix or call a reference-data provider.
+
+### Phase 5B.2 strategy allocation
+
+The opt-in simulator derives ownership from the portfolio's surviving acquisition lots and the original simulator buy orders. It attaches reconciled holdings and pending-buy identities to the versioned context without maintaining a second position ledger. The independent evaluator applies strategy and product-group risk ceilings before the bounded lot search, then checks capital ceilings and the settled cash floor against the same accountant quote used for cash. Optional batch admission deterministically sequences ordinary opt-in submissions against the evolving shared account. Strategy code and model outputs have no authority over allocation checks.
+
+### Phase 5C.1 loss monitoring
+
+The independent loss monitor consumes accountant equity snapshots with an observed point-in-time exchange calendar. It writes hash-linked transitions to a local SQLite journal scoped to the exact research policy and portfolio. The opt-in simulator can observe current accounting, verify the journal at admission, explicitly cancel buy remainders and validate recovery. Callers schedule the observations and cancellations. Routine replay and ordinary submission retain their existing paths. The journal restores loss state and does not serve as an order, portfolio or broker recovery store.
+
+### Phase 5C.2 governed synthetic execution
+
+The governed replay binds the full independent risk policy to a simulator instance with a loss journal and accountant. One process-local lock surrounds evaluation, reservation, state-machine acceptance and lifecycle mutations. Entry reservations can roll back with the simulator admission state. Before matching, the simulator checks the stored decision cutoff, loss checkpoint, market age, account economics and reserved cash. It enforces the approved entry price range and uses a one-opportunity delivery IOC. This bounds the risk of stale remainders and preserves confirmed fills.
+
+The order lifecycle itself creates a stop once a fill becomes visible. Valuation and halt cancellation run before evaluating new proposals. [Risk execution matrix](RISK_EXECUTION_MATRIX.md) records the supported subset and the isolated warehouse, managed, coordinated exit and intraday routes. Broker acknowledgments, distributed admission, and order or position recovery require separate integration.
+
+### Phase 5D.1A execution boundaries
+
+The warehouse API can run authoritative signal-only replay after the existing governance checks. It rejects authoritative execution before starting replay, including execution enabled by a custom proposer, while the run store independently rejects authoritative execution writes. Experiment and walk-forward runners apply the same boundary before execution and artifact reuse. Historic publication provenance stays readable.
+
+A simulator with an attached monitor gates all buys in shared admission and checks pending entries before matching. Lifecycle cancellation restores the simulator order and accounting reservation on failure, and the fault blocks new exposure. Risk-aware entry admission verifies held-position stop claims against the actual eligible order and its ledger reservation. A report identifies legacy exploratory, partial risk or fully governed local synthetic execution. See the [execution matrix](RISK_EXECUTION_MATRIX.md).
+
+### Phase 5D.1B co-batched matching
+
+The governed matcher binds a batch to its opening account state and advances its expected economics after verified simulator fills. Before each buy, it reruns the complete risk policy using recognized positions and the other working orders. Its evaluation view excludes the candidate's remaining reservation from pending exposure and restores those funds once to the candidate budget. Settlement continues to spend from that order's actual reservation. The matcher uses previously available marks and checks the persisted loss checkpoint between candidates. It uses modeled fill time, exit precedence and admission sequence for local execution priority. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.1C post-fill exposure recovery
+
+The governed simulator commits fills and accounting before admitting the resulting sell stop. It checks lifecycle status at the modeled fill and again at stop submission using the evidence available at each cutoff. An unsuccessful stop transaction leaves committed economics intact. The simulator records the uncovered quantity, latches fresh entries, journals the emergency and attempts to cancel working buys. It retains existing inventory-backed exits.
+
+The response can submit one inventory-backed market exit after a later eligible observation. The usual matching rules apply on subsequent bars, including liquidity, ownership and inventory reservations. The loss journal restores the emergency state independently of the in-process recovery record. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.1D ownership and benchmark boundaries
+
+The governed delivery simulator reconciles one owner from open acquisition lots and working BUY and SELL reservations. It applies the restriction to admission, matching, stop replacement and F3 recovery. An instrument is available for a new strategy after the previous inventory, orders and reservations resolve. The flat-entry requirement also blocks same-owner scale-ins. Phase 5D.2B retains owner-selective accounting. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Named replay fixtures exercise sparse, intermediate, delayed and protection-failure timelines. Reporting derives eligibility and observed opportunities from the actual orders and fixture observations. Matching continues to use the existing causal and liquidity rules. [Benchmark evidence](GOVERNED_EXECUTION_BENCHMARK.md)

@@ -234,6 +234,7 @@ def _verify_selection[ConfigT: BaseModel](
 
 
 def _prepared(spec: WalkForwardSpec, inputs: ReplayInputs) -> tuple[tuple[Fold, ...], ReplayInputs]:
+    spec.experiment.replay.require_supported_execution(execution_requested=True)
     template = spec.experiment
     snapshot = inputs.warehouse.catalog.get_dataset_snapshot(
         template.replay.dataset_id, template.replay.dataset_version

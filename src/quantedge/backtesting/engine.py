@@ -697,6 +697,10 @@ def run_backtest_replay(
                     )
                 cur_d += timedelta(days=1)
 
+    config.require_supported_execution(
+        execution_requested=eff_exec_policy is not None or bool(initial_positions),
+    )
+
     src_identity = resolve_source_identity(repo_root=source_root)
     if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST and (
         src_identity.working_tree_dirty is not False or src_identity.git_commit_sha is None
@@ -1359,6 +1363,7 @@ def run_backtest_replay(
             )
 
         manifest = ReproducibilityManifest(
+            schema_version="1.1.0" if exec_report is not None else "1.0.0",
             dataset_ref=dataset_ref,
             reference_snapshot_id=eff_gov.reference_snapshot_id,
             quality_report_ref=quality_ref,
@@ -1367,6 +1372,7 @@ def run_backtest_replay(
             strategy_config_digest=strategy.config_digest,
             backtest_config_digest=config.config_digest(),
             simulation_policy=config.simulation_policy,
+            execution_profile=None if exec_report is None else exec_report.execution_profile,
             execution_policy=eff_exec_policy,
             execution_policy_digest=exec_policy_digest,
             accounting_policy=eff_acct_policy,

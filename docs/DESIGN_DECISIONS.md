@@ -538,3 +538,49 @@ Use explicit provider evidence and local sample mappings to normalize diagnostic
 ### ADR-055 — Acquisition-first research priorities
 
 Use the controlled sample and candle pilot to establish data readiness before substantive real-market research. Keep provider selection open, pursue stable post-cost expectancy under independent risk controls, and protect the final holdout. The agreed screens and provisional risk settings live in [Research Methodology](RESEARCH_METHODOLOGY.md) and [Risk Policy](RISK_POLICY.md).
+
+### ADR-056 — Snapshot-based admission and independent execution checks
+
+Reuse portfolio intent, fee estimates, available cash and eligible inventory. Keep inference of position direction independent of strategy and ML. For the initial single-leg scope, a sell is risk-reducing only to the extent it can be backed by existing free long inventory. Reuse the existing simulator for mutation and its own safety conditions. Record decision fingerprints for audit and evaluate fresh evidence at the opt-in entry point. Later integration must account for stale state, concurrent submissions, partial fills, protective-order lifecycle and fills that change cash and inventory after the decision.
+
+### ADR-057 — Independent sizing from decision-scoped ledger evidence
+
+Phase 5A.2 applies versioned equity-fraction limits to a requested buy quantity. It recomputes decision-time exposure from held shares, fresh marks and unfilled buy remainders, with a separate reconciliation of cash reservations. Current risk uses marks for held positions and entry bounds for pending buys. Each plan needs known stop evidence. Reusing the accountant's read-only reserve estimator avoids a second fee model and preserves its existing downstream reservations and controls.
+
+Using the previous equity snapshot or treating reservations as position value would respectively permit stale marks or double-count pending exposure. Exposure aggregation scans the current holdings and orders once after canonical ordering. Cash-limited sizing uses a logarithmic whole-lot search. The simulator tracks plans only for active opt-in buys and expects fresh holding evidence from the caller after fills. Unknown plans fail closed for buys. Managed and ordinary replay admission remain unchanged.
+
+### ADR-058 — Sector and target-relative correlation limits
+
+Apply independent concentration caps to the reconciled pre-trade exposure snapshot. Keep taxonomy classification separate from empirical group membership. Use direct positive links to the proposed instrument so the sizing outcome has a deterministic, explainable peer set. A transitive grouping or all-pairs matrix would enlarge scope and cost without giving an unambiguous cap for the proposed addition. Return alignment and centered moments follow the existing feature conventions. Reference and market evidence remain explicit, bounded, point-in-time inputs at the opt-in admission boundary.
+
+### ADR-059 — Static strategy allocation from surviving lots and pending buys
+
+Apply allocation caps in the independent risk evaluator while obtaining ownership from original buy orders, recognized fills and the current portfolio ledger. Use the existing FIFO lots to attribute surviving inventory and the actual ledger reserve for a pending order. Deriving ownership from the newest strategy signal, a sell label or a pro rata split would invent exposure attribution in shared instruments. A same-cutoff batch uses explicit priority and stable identifiers, then reassesses the live simulator snapshot in sequence. This design preserves existing accounting and declines new exposure when acquisition provenance is incomplete.
+
+### ADR-060 — Causal equity floors and persistent portfolio halts
+
+Use verified session closes and existing net accounting equity as the anchors for period losses and the run-wide high-water mark. Initializing from an arbitrary first available intraday mark would miss losses before that observation. Carrying baselines through uncertain calendar gaps would make a later reset ambiguous. Persist each evaluated transition in a transactional journal scoped to policy and portfolio, and keep emergency recovery explicit. Separate state transitions, admission, cancellation and execution so the operator can see which actions occurred.
+
+### ADR-061 — Bound synthetic execution risk to the simulator lifecycle
+
+Use one simulator lock and the existing accounting and order-state rollback mechanisms for local admission. A short-lived IOC bound by actual reserved cash gives the matcher a verifiable entry envelope. If that envelope becomes stale, cancellation preserves the confirmed portion of a fill and prevents the next unreviewed fill. One reserved owner-controlled stop can protect recognized inventory without inventing sub-bar sequencing. The current account-wide FIFO implementation cannot safely support concurrent owners or arbitrary owner-specific exits on a shared instrument. The governed profile rejects those paths.
+
+### ADR-062 — Fail closed at authoritative and monitored execution boundaries
+
+Warehouse replay checks the effective configuration and runtime execution inputs because a custom proposer can enable execution without a configured policy. Runtime and persistence boundaries retain readable historic evidence. A monitor attachment is a shared simulator requirement across order submission and matching rather than a property of one public admission method. Verified simulator protection requires actual eligible orders and reservations. These decisions preserve legacy exploratory research and explicitly scoped hypothetical analysis.
+
+### ADR-063 — Revalidate reserved siblings in modeled execution order
+
+The initial equality guard treated every book change as a stale approval. Replacing it with unchecked acceptance would let new holdings, fees and tightened risk budgets escape evaluation. The governed matcher instead verifies the opening book, accepts changes produced by its own transactions and recomputes policy headroom before each buy. The candidate's own reserve funds its fill and other pending reserves remain in exposure and allocation calculations. Projected loss can latch without replacing the last authoritative calendar mark. Local execution order follows modeled event time, exit precedence and the established admission sequence. Stored fills and existing artifact schemas remain readable.
+
+### ADR-064 — Preserve committed fills after protection failure
+
+A governed fill and its protective admission have different causal cutoffs and commit boundaries. Roll back pre-commit internal failures. After commit, record stop rejection separately, retain actual ledger entries and latch the emergency halt. Treating both operations as one transaction would erase economically valid fills when a later lifecycle announcement blocks their protection.
+
+Preserve backed stops and attempt a single owner-scoped market exit for the uncovered and unreserved quantity after a later eligible observation. This keeps competing exits inventory-backed and exposes partial or unresolved recovery. Broker acknowledgements and persistently reconstructing order and inventory state require separate infrastructure.
+
+### ADR-065 — Verify one strategy owner and name benchmark scenarios
+
+The position ledger consumes FIFO lots for acquisition attribution while realized P&L follows weighted-average cost. A legacy exit attributed to a second strategy could consume the first strategy's lot and misstate both strategies' remaining capital and planned risk. Derive governed ownership from joined acquisition lots, recognized orders and working reservations, and enforce it before admission and matching. Keep the existing flat-entry rule until Phase 5D.2B supplies owner-selective accounting. Historical lots, reports and exploratory behavior retain their original provenance.
+
+Use named synthetic timelines with exact observation inputs and repeated fingerprints. Record stop eligibility, the first observed liquid full bar and an actual exit separately. Sparse gaps provide no observations about the intervening price path. Use the same fixture functions in the benchmark command and regression tests.

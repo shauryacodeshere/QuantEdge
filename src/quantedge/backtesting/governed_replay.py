@@ -1,0 +1,194 @@
+"""Bounded-input synthetic replay using mandatory local execution risk."""
+
+import hashlib
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+
+from quantedge.backtesting.execution_sim import OhlcExecutionSimulator
+from quantedge.backtesting.orders import ExecutionReport, OrderExecutionError
+from quantedge.market_data import (
+    AdjustmentStatus,
+    AvailabilitySource,
+    ExchangeCalendar,
+    InstrumentRegistry,
+)
+from quantedge.portfolio.contracts import OrderType, PortfolioEquitySnapshot
+from quantedge.risk import (
+    ConcentrationEvidence,
+    InstrumentEvidence,
+    LossMonitor,
+    LossState,
+    MarketEvidence,
+    PositionRiskEvidence,
+    RiskDecision,
+    TradeProposal,
+    fingerprint,
+)
+from quantedge.strategies.contracts import ObservationBatch
+
+
+class GovernedReplayResult(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    scope: Literal["synthetic_local_risk_governed"] = "synthetic_local_risk_governed"
+    policy_sha256: str
+    execution_policy_sha256: str
+    observation_sha256: str
+    batches: int
+    decisions: tuple[RiskDecision, ...]
+    final_loss: LossState
+    loss_transitions: tuple[LossState, ...]
+    execution: ExecutionReport
+    final_equity: PortfolioEquitySnapshot
+    peak_held_and_pending_inr: Decimal
+    peak_planned_risk_inr: Decimal
+
+    @property
+    def replay_sha256(self) -> str:
+        return fingerprint(self)
+
+
+def run_governed_replay(
+    simulator: OhlcExecutionSimulator,
+    *,
+    calendar: ExchangeCalendar,
+    registry: InstrumentRegistry,
+    instruments: Mapping[str, InstrumentEvidence],
+    loss_monitor: LossMonitor,
+    batches: Iterable[ObservationBatch],
+    propose: Callable[[ObservationBatch], tuple[TradeProposal, ...]],
+    concentration: Callable[[datetime], ConcentrationEvidence],
+) -> GovernedReplayResult:
+    """Recognize and protect fills, value and halt, then evaluate competing proposals."""
+    policy = simulator.governed_policy
+    accountant = simulator.accountant
+    if policy is None or accountant is None or not simulator.uses_loss_monitor(loss_monitor):
+        raise OrderExecutionError("Replay requires its simulator's bound risk and loss journal.")
+    marks: dict[str, MarketEvidence] = {}
+    decisions: list[RiskDecision] = []
+    loss_state = loss_monitor.state()
+    transitions = [loss_state]
+    peaks = [Decimal(0), Decimal(0)]
+    count = 0
+    input_hash = hashlib.sha256()
+    observation_adapter = TypeAdapter(ObservationBatch)
+    at = loss_state.evaluated_at_utc
+    for batch in batches:
+        count += 1
+        canonical = replace(
+            batch,
+            observations=tuple(
+                sorted(
+                    batch.observations,
+                    key=lambda row: (
+                        row.instrument_id,
+                        row.timeframe,
+                        row.bar_open_time_utc,
+                        row.sequence_number,
+                    ),
+                )
+            ),
+        )
+        input_hash.update(observation_adapter.dump_json(canonical) + b"\n")
+        at = batch.decision_time_utc
+        simulator.process_observation_batch(batch, calendar=calendar, registry=registry)
+        current = loss_monitor.state()
+        if (current.status, current.reason) != (loss_state.status, loss_state.reason):
+            transitions.append(current)
+        loss_state = current
+        for bar in batch.observations:
+            previous = marks.get(bar.instrument_id)
+            if (
+                bar.instrument_id in instruments
+                and simulator.accepts_governed_mark(bar, calendar, registry)
+                and (previous is None or bar.bar_close_time_utc > previous.event_at_utc)
+            ):
+                marks[bar.instrument_id] = MarketEvidence(
+                    instrument_id=bar.instrument_id,
+                    price=bar.close_decimal(),
+                    event_at_utc=bar.bar_close_time_utc,
+                    available_at_utc=bar.effective_availability_time_utc,
+                    availability_source=AvailabilitySource.OBSERVED,
+                    adjustment_status=AdjustmentStatus.RAW,
+                )
+        position_risk = []
+        held_gross = planned = Decimal(0)
+        for position in accountant.position_ledger.open_positions():
+            mark = marks.get(position.instrument_id)
+            if mark is None:
+                continue
+            stops = [
+                order
+                for order in simulator.active_orders_snapshot(position.instrument_id)
+                if order.order_type == OrderType.STOP_MARKET
+                and order.remaining_quantity == position.quantity
+                and not order.stop_triggered
+            ]
+            stop = stops[0] if len(stops) == 1 else None
+            position_risk.append(
+                PositionRiskEvidence(
+                    quantity=position.quantity,
+                    market=mark,
+                    protective_stop=None if stop is None else stop.stop_price,
+                    stop_available_at_utc=None if stop is None else stop.accepted_at_utc,
+                )
+            )
+            held_gross += position.quantity * mark.price
+            if stop is not None and stop.stop_price is not None:
+                planned += position.quantity * max(Decimal(0), mark.price - stop.stop_price)
+        peaks[0] = max(peaks[0], held_gross)
+        peaks[1] = max(peaks[1], planned)
+
+        proposals = () if batch.is_warmup else propose(batch)
+        if not proposals:
+            continue
+        outcomes = simulator.submit_pretrade_batch(
+            proposals,
+            policy=policy,
+            registry=registry,
+            as_of_utc=at,
+            instruments=instruments,
+            markets=marks,
+            position_risk=tuple(position_risk),
+            concentration=concentration(at),
+        )
+        for decision, orders in outcomes:
+            decisions.append(decision)
+            if not orders or decision.sizing is None:
+                continue
+            sizing = decision.sizing
+            admitted = sum(
+                order.requested_quantity for order in orders if order.rejection_reason is None
+            )
+            peaks[0] = max(
+                peaks[0],
+                sizing.held_gross
+                + sizing.pending_gross
+                + sizing.entry_exposure_per_share * admitted,
+            )
+            peaks[1] = max(
+                peaks[1],
+                sizing.open_planned_risk
+                + sizing.pending_planned_risk
+                + sizing.entry_risk_per_share * admitted,
+            )
+
+    simulator.finish_governed_entries(at=at)
+    return GovernedReplayResult(
+        policy_sha256=fingerprint(policy),
+        execution_policy_sha256=simulator.policy.policy_digest(),
+        observation_sha256=input_hash.hexdigest(),
+        batches=count,
+        decisions=tuple(decisions),
+        final_loss=loss_monitor.state(),
+        loss_transitions=tuple(transitions),
+        execution=simulator.build_report(observed_through_utc=at),
+        final_equity=accountant.value_portfolio(as_of_utc=at, record=False),
+        peak_held_and_pending_inr=peaks[0],
+        peak_planned_risk_inr=peaks[1],
+    )

@@ -339,3 +339,9 @@ Use chronological train, validation, test and untouched holdout partitions, prov
 These criteria guide research judgment. They confer no guaranteed acceptance or live authorization. Require realistic fees, slippage, liquidity and execution delays, with corporate-action and survivorship-bias controls. Resolve protective-order latency and intrabar ambiguity before authoritative validation. Stress-test higher costs, slippage, delays, reduced liquidity, gaps, missing data, parameter perturbations and market regimes.
 
 Start ML research with trade filtering. Compare technical-only, technical-plus-ML and news-enhanced variants on equivalent samples, costs and risk assumptions. News requires explicit licensing, point-in-time availability and leakage controls. Retain additions only with demonstrable incremental out-of-sample economic value. An untouched final holdout and appropriately licensed paper or forward testing are prerequisites to considering live deployment.
+
+### Portfolio loss-control research
+
+The Phase 5C.1 limits use the same net equity as accounting, including unrealized marks and charges. Period loss uses verified closing equity before the period, and drawdown tracks the high-water mark across recorded valuations. The resolution and availability of these valuations bound the observed drawdown and halt timing. Synthetic results assess policy behavior at these boundaries. Live thresholds and execution effects still require independent owner approval and evidence.
+
+The governed synthetic replay evaluates orders against explicit complete policies and records order-level decisions and observed protection latency. Compare planned risk, realized loss and adverse price evidence separately. A simulated stop can execute through its trigger at a gap, while OHLC extremes inside an uncovered candle may have ambiguous timing. The historical warehouse replay does not carry the governed result's execution attestation.

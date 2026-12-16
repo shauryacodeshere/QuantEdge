@@ -162,6 +162,10 @@ class PositionLedger:
         """Return reserved sell quantity across active standalone/coordinated groups."""
         return sum(self._sell_reservations.get(instrument_id, {}).values())
 
+    def sell_reservation_quantity(self, instrument_id: str, reservation_key: str) -> int:
+        """Read the remaining inventory backing one sell order or coordinated group."""
+        return self._sell_reservations.get(instrument_id, {}).get(reservation_key, 0)
+
     def available_sell_for(self, instrument_id: str) -> int:
         """Return unreserved long shares available for new sell orders."""
         pos = self.get_position(instrument_id)
