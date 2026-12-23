@@ -336,3 +336,17 @@ def test_authoritative_experiment_rejects_before_trial_registry(tmp_path, experi
     with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
         next(execute(registry, authoritative, inputs, base, EmaSwingTrendFollowing))
     assert registry.get(next(trials(authoritative)).trial_id) is None
+
+
+def test_governed_warehouse_policies_cannot_use_legacy_experiment_executor(tmp_path, experiment):
+    from quantedge.backtesting import BacktestGovernanceError
+
+    _, spec, inputs, base = experiment
+    accounting = spec.replay.accounting_policy.model_copy(update={"owner_selective_lots": True})
+    request = spec.model_copy(
+        update={"replay": spec.replay.model_copy(update={"accounting_policy": accounting})}
+    )
+    registry = ExperimentRegistry(tmp_path / "blocked-governed.sqlite")
+    with pytest.raises(BacktestGovernanceError, match="explicit synthetic warehouse"):
+        next(execute(registry, request, inputs, base, EmaSwingTrendFollowing))
+    assert registry.get(next(trials(request)).trial_id) is None

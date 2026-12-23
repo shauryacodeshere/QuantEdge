@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from fractions import Fraction
@@ -13,6 +13,7 @@ from quantedge.market_data.candles import (
     CANDLE_POLARS_SCHEMA,
     PRICE_SCALE,
     AdjustmentStatus,
+    AvailabilitySource,
     decimal_to_scaled_int64,
     scaled_int64_to_decimal,
 )
@@ -135,22 +136,36 @@ class CorporateActionLedger:
             return ()
         return tuple(rev_map[rev] for rev in sorted(rev_map))
 
-    def records_known_as_of(self, known_as_of_utc: datetime) -> tuple[CorporateActionRecord, ...]:
-        """Return highest revision per `action_id` with availability <= `known_as_of_utc`."""
+    def revision_histories_known_as_of(
+        self, known_as_of_utc: datetime, *, require_causal_receipt: bool = False
+    ) -> Iterator[tuple[CorporateActionRecord, ...]]:
+        """Yield known revision histories in ascending revision order.
+
+        Strict consumers require both observed availability and local receipt. Received
+        unresolved revisions are surfaced as blockers, never as verified availability.
+        """
         if known_as_of_utc.tzinfo is None or known_as_of_utc.utcoffset() is None:
             raise ReferenceAdjustmentError("known_as_of_utc must be timezone-aware UTC.")
         cutoff_utc = known_as_of_utc.astimezone(UTC)
-        selected: list[CorporateActionRecord] = []
         for action_id in sorted(self._revisions):
-            rev_map = self._revisions[action_id]
             eligible: list[CorporateActionRecord] = []
-            for r in sorted(rev_map):
-                rec = rev_map[r]
+            for rec in self.revisions_for(action_id):
                 avail = rec.availability_time_utc
+                if require_causal_receipt:
+                    avail = (
+                        max(avail, rec.ingestion_time_utc)
+                        if rec.availability_source == AvailabilitySource.OBSERVED
+                        and avail is not None
+                        else rec.ingestion_time_utc
+                    )
                 if avail is not None and avail <= cutoff_utc:
                     eligible.append(rec)
             if eligible:
-                selected.append(eligible[-1])
+                yield tuple(eligible)
+
+    def records_known_as_of(self, known_as_of_utc: datetime) -> tuple[CorporateActionRecord, ...]:
+        """Return highest revision per `action_id` with availability <= `known_as_of_utc`."""
+        selected = (history[-1] for history in self.revision_histories_known_as_of(known_as_of_utc))
         return tuple(
             sorted(selected, key=lambda item: (item.ex_date, item.instrument_id, item.action_id))
         )

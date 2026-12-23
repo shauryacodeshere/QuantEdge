@@ -33,8 +33,8 @@ class ProtectionAudit:
     """One pending entry and exposure per instrument, with bounded interval detail."""
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[str, Decimal, Decimal, Decimal | None]] = {}
-        self._held: dict[str, _Exposure] = {}
+        self._entries: dict[tuple[str, str], tuple[str, Decimal, Decimal, Decimal | None]] = {}
+        self._held: dict[tuple[str, str], _Exposure] = {}
         self._recent: deque[InitialProtectionInterval] = deque(maxlen=16)
         self._fills = self._peak_quantity = self._recognition = self._latency = 0
         self._never_protected = self._candles = self._confirmed = self._ambiguous = 0
@@ -46,16 +46,26 @@ class ProtectionAudit:
         distance: Decimal,
         *,
         absolute_stop: Decimal | None = None,
+        strategy_id: str = "",
     ) -> None:
-        self._entries[order.instrument_id] = (
+        self._entries[order.instrument_id, strategy_id] = (
             order.order_id,
             distance,
             order.tick_size,
             absolute_stop,
         )
 
-    def tracks(self, name: str) -> bool:
-        return name in self._entries or name in self._held
+    def owners(self, name: str) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {owner for instrument, owner in (*self._held, *self._entries) if instrument == name}
+            )
+        )
+
+    def tracks(self, name: str, *, owner_selective: bool = False) -> bool:
+        if owner_selective:
+            return bool(self.owners(name))
+        return (name, "") in self._entries or (name, "") in self._held
 
     def observe(
         self,
@@ -64,8 +74,11 @@ class ProtectionAudit:
         fills: list[FillRecord],
         *,
         price_evidence: bool,
+        processed_at: datetime | None = None,
+        share_budget: int | None = None,
+        strategy_id: str = "",
     ) -> None:
-        name = bar.instrument_id
+        name = (bar.instrument_id, strategy_id)
         held = self._held.get(name)
         sells = [fill for fill in fills if fill.side == OrderSide.SELL]
         if held is not None:
@@ -79,6 +92,7 @@ class ProtectionAudit:
                         order.remaining_quantity
                         for order in stops
                         if order.earliest_executable_time_utc <= bar.bar_open_time_utc
+                        and (share_budget is None or share_budget >= order.lot_size)
                     ),
                     default=0,
                 )
@@ -87,7 +101,15 @@ class ProtectionAudit:
             )
             uncovered = max(0, held.quantity - coverage)
             if price_evidence and uncovered == 0 and held.awaiting_initial:
-                self._close_interval(held, bar.bar_open_time_utc, "stop_eligible")
+                self._close_interval(
+                    held,
+                    bar.bar_open_time_utc,
+                    "stop_eligible",
+                    available=bar.effective_availability_time_utc
+                    if processed_at is not None
+                    else None,
+                    processed=processed_at,
+                )
             if price_evidence and uncovered:
                 # A partially observed or partly liquidated interval does not locate the low.
                 first_exit = min(
@@ -150,7 +172,11 @@ class ProtectionAudit:
 
     @staticmethod
     def _interval(
-        fill: FillRecord, at: datetime, reason: _ProtectionEnd
+        fill: FillRecord,
+        at: datetime,
+        reason: _ProtectionEnd,
+        available: datetime | None = None,
+        processed: datetime | None = None,
     ) -> InitialProtectionInterval:
         return InitialProtectionInterval(
             instrument_id=fill.instrument_id,
@@ -160,14 +186,24 @@ class ProtectionAudit:
             recognized_at_utc=fill.recognized_at_utc or fill.visible_to_strategy_at_utc,
             ended_at_utc=at,
             end_reason=reason,
+            opportunity_available_at_utc=available,
+            opportunity_processed_at_utc=processed,
         )
 
-    def _close_interval(self, held: _Exposure, at: datetime, reason: _ProtectionEnd) -> None:
+    def _close_interval(
+        self,
+        held: _Exposure,
+        at: datetime,
+        reason: _ProtectionEnd,
+        *,
+        available: datetime | None = None,
+        processed: datetime | None = None,
+    ) -> None:
         fill = held.fill
         held.awaiting_initial = False
         self._latency = max(self._latency, _microseconds(fill.fill_time_utc, at))
         self._never_protected += int(reason != "stop_eligible")
-        self._recent.append(self._interval(fill, at, reason))
+        self._recent.append(self._interval(fill, at, reason, available, processed))
 
     def finalize(self, at: datetime) -> ProtectionDiagnostics:
         recent = self._recent.copy()

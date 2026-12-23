@@ -26,11 +26,11 @@ from quantedge.features.output import FeatureView
 from quantedge.market_data import (
     AdjustmentStatus,
     AvailabilitySource,
-    Instrument,
     InstrumentRegistry,
     Timeframe,
     scaled_int64_to_decimal,
 )
+from quantedge.market_data.strategy_metadata import StrategyInstrumentMetadata
 
 
 class StrategyError(QuantEdgeError):
@@ -324,8 +324,8 @@ class StrategyContext(Protocol):
     def get_latest(self, instrument_id: str, timeframe: Timeframe) -> CandleObservation | None:
         """Return latest visible candle for `(instrument_id, timeframe)` or None."""
 
-    def get_instrument_metadata(self, instrument_id: str) -> Instrument | None:
-        """Return canonical instrument metadata when configured in context."""
+    def get_instrument_metadata(self, instrument_id: str) -> StrategyInstrumentMetadata | None:
+        """Return instrument metadata projected at the current decision cutoff."""
 
 
 @runtime_checkable

@@ -289,3 +289,162 @@ def test_row_budget_and_explicit_schema(tmp_path, fmt):
     overrides = spec(fmt).columns.model_copy(update={"open": "absent"})
     with pytest.raises(ValueError, match="mapped column"):
         inspect_sample(path, spec(fmt, columns=overrides))
+
+
+def _independent_case(
+    root,
+    left_rows,
+    right_rows,
+    *,
+    left_overrides=None,
+    right_overrides=None,
+    calendar=None,
+    tolerances=None,
+):
+    from quantedge.quality.historical_reconciliation import ComparisonSource, ReconciliationSpec
+    from quantedge.reference_data import SourceProvenance
+
+    a_spec = spec(provider="synthetic_a", **(left_overrides or {}))
+    b_spec = spec(provider="synthetic_b", **(right_overrides or {}))
+    a_path = write_sample(root, "json", left_rows, "left")
+    b_path = write_sample(root, "json", right_rows, "right")
+    left, right = inspect_sample(a_path, a_spec), inspect_sample(b_path, b_spec)
+
+    def source(name, path):
+        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        return ComparisonSource(
+            upstream_origin=name,
+            content_sha256=checksum,
+            provenance=SourceProvenance(
+                source_id=name,
+                source_name=name,
+                source_document="synthetic verified fixture",
+                source_checksum_sha256=checksum,
+                is_synthetic=True,
+            ),
+            verification="VERIFIED",
+        )
+
+    config = ReconciliationSpec(
+        recorded_at=RECORDED,
+        left=source("exchange_a", a_path),
+        right=source("exchange_b", b_path),
+        calendar=(entry(),) if calendar is None else calendar,
+        tolerances=tolerances or Tolerances(),
+    )
+    return left, right, config
+
+
+def test_independent_reconciliation_daily_equality_can_hide_stop_and_target(tmp_path):
+    from quantedge.quality.historical_reconciliation import reconcile
+
+    wide = row("2025-01-02T09:16:00", h="110", l="90")
+    end = row("2025-01-02T09:17:00")
+    left, right, config = _independent_case(
+        tmp_path,
+        [row(h="106", l="94", v="101"), wide, end],
+        [row(h="104", l="96"), wide, end],
+        tolerances=Tolerances(price_abs=Decimal(1), price_relative=Decimal(0), volume_abs=1),
+    )
+    report = reconcile(left, right, config)
+    assert report == reconcile(left, right, config)
+    assert report["minute"]["matched"] == 3
+    assert report["minute"]["tolerance_exceedances"]["high"] == 1
+    assert report["minute"]["tolerance_exceedances"]["low"] == 1
+    assert report["minute"]["tolerance_exceedances"]["volume"] == 0
+    worst = report["minute"]["largest_price_differences"][0]
+    assert worst["high_values"]["left"] >= 105 > worst["high_values"]["right"]
+    assert worst["low_values"]["left"] <= 95 < worst["low_values"]["right"]
+    assert report["daily"]["matched"] == 1
+    assert report["daily"]["largest_price_differences"] == []
+    assert not any(report["daily"]["tolerance_exceedances"].values())
+    assert report["left_evidence"]["structurally_clean_sample"]
+    assert report["left_evidence"]["verification"] == "VERIFIED"
+    assert not report["independent_dataset_verification_granted"]
+
+
+def test_independent_reconciliation_missing_and_unresolved_sessions(tmp_path):
+    from quantedge.quality.historical_reconciliation import reconcile
+
+    left, right, config = _independent_case(
+        tmp_path, [row(v="101")], [row(), row("2025-01-02T09:16:00")]
+    )
+    result = reconcile(left, right, config)
+    assert result["minute"]["missing_intervals"]["counts"] == {
+        "missing_left": 1,
+        "missing_right": 0,
+        "missing_both": 1,
+    }
+    assert result["minute"]["tolerance_exceedances"]["volume"] == 1
+    assert result["daily"]["matched"] == 0
+    assert result["daily"]["missing_intervals"]["counts"]["missing_both"] == 1
+
+    unresolved = reconcile(left, right, config.model_copy(update={"calendar": ()}))
+    assert unresolved["minute"]["matched"] == 0
+    assert unresolved["unresolved_session_boundaries"]["unverified_dates"] == [DAY.isoformat()]
+    assert unresolved["unresolved_session_boundaries"]["left"]["excluded_boundary_count"] == 1
+
+
+def test_independent_reconciliation_minute_to_daily_cli(tmp_path, capsys):
+    left, right, config = _independent_case(
+        tmp_path,
+        [row(), row("2025-01-02T09:16:00"), row("2025-01-02T09:17:00")],
+        [row(DAY.isoformat(), v="300")],
+        right_overrides={"timeframe": Timeframe.D1, "timestamp_semantics": "session_date"},
+    )
+    args = ["provider-sample-reconcile"]
+    for side, sample in (("left", left), ("right", right)):
+        spec_file = tmp_path / f"{side}-spec.json"
+        spec_file.write_text(sample.spec.model_dump_json())
+        args.extend(
+            [f"--{side}-spec", str(spec_file), f"--{side}-sample", str(tmp_path / f"{side}.json")]
+        )
+    config_file = tmp_path / "reconciliation.json"
+    config_file.write_text(config.model_dump_json())
+    args.extend(["--reconciliation-spec", str(config_file)])
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["minute"] is None and report["minute_evidence"] == "not_evaluated"
+    assert report["daily"]["matched"] == 1
+    assert report["daily"]["largest_volume_differences"] == []
+
+
+def test_independent_reconciliation_action_and_source_validation(tmp_path):
+    from quantedge.quality.historical_reconciliation import reconcile
+
+    event = CorporateActionRecord(
+        action_id="bonus",
+        instrument_id="NSE:EQ:RELIANCE",
+        action_type="BONUS",
+        ex_date=DAY,
+        effective_date=DAY,
+        availability_source="OBSERVED",
+        availability_time_utc=KNOWN,
+        ingestion_time_utc=KNOWN,
+        source_id="synthetic",
+        source_document="synthetic notice",
+        ratio_numerator=1,
+        ratio_denominator=1,
+    )
+    left, right, config = _independent_case(
+        tmp_path,
+        [row()],
+        [row()],
+        left_overrides={"actions": (ActionEvidence(event=event, verification="VERIFIED"),)},
+        right_overrides={
+            "actions": (
+                ActionEvidence(
+                    event=event.model_copy(update={"ratio_numerator": 2}), verification="VERIFIED"
+                ),
+            )
+        },
+    )
+    report = reconcile(left, right, config)
+    assert report["corporate_actions"]["discrepancies"][0]["reason"] == "different_action_terms"
+    assert report["corporate_actions"]["inventory_completeness"] == "unestablished"
+    same = config.right.model_copy(update={"upstream_origin": config.left.upstream_origin})
+    with pytest.raises(ValueError, match="Independent upstream origins"):
+        reconcile(left, right, config.model_copy(update={"right": same}))
+    incorrect = config.right.model_copy(update={"content_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="does not match"):
+        reconcile(left, right, config.model_copy(update={"right": incorrect}))

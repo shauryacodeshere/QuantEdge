@@ -586,6 +586,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "provider-pilot-readiness",
         "provider-sample-inspect",
         "provider-sample-compare",
+        "provider-sample-reconcile",
+        "gdf-sample-inspect",
+        "gdf-sample-plan",
+        "gdf-sample-compare",
     ):
         register_provider(
             subparsers.add_parser(command, help="Inspect local provider evidence."), command
@@ -646,7 +650,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-5d1-verified-synthetic-risk-governance",
+        "phase": "phase-5d5-verified-synthetic-research-governed-execution",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2814,6 +2818,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "provider-pilot-readiness",
         "provider-sample-inspect",
         "provider-sample-compare",
+        "provider-sample-reconcile",
+        "gdf-sample-inspect",
+        "gdf-sample-plan",
+        "gdf-sample-compare",
     ):
         from quantedge.quality.provider_cli import dispatch as dispatch_provider
 

@@ -1,5 +1,18 @@
 """Point-in-time historical reference data, governance, and revisioned SQLite repository."""
 
+from quantedge.reference_data.adjustments import (
+    ActionRevisionEvidence,
+    AdjustedResearchCandle,
+    AdjustmentCoverage,
+    AdjustmentManifest,
+    AdjustmentView,
+    RawObservationEvidence,
+    VerifiedAdjustmentSource,
+    build_adjustment_view,
+    corporate_action_revision_sha256,
+    load_adjustment_manifest,
+    write_adjustment_manifest,
+)
 from quantedge.reference_data.constituents import HistoricalConstituentRegistry
 from quantedge.reference_data.contracts import (
     REFERENCE_DATA_SCHEMA_VERSION,
@@ -45,6 +58,11 @@ __all__ = [
     "REFERENCE_DB_SCHEMA_VERSION",
     "SUPPORTED_REFERENCE_DATA_SCHEMA_VERSIONS",
     "SUPPORTED_REFERENCE_DB_SCHEMA_VERSIONS",
+    "ActionRevisionEvidence",
+    "AdjustedResearchCandle",
+    "AdjustmentCoverage",
+    "AdjustmentManifest",
+    "AdjustmentView",
     "CorporateActionLedger",
     "CorporateActionRecord",
     "CorporateActionType",
@@ -53,6 +71,7 @@ __all__ = [
     "IndexCoverageWindow",
     "LocalFixtureBundle",
     "PriceSeriesMode",
+    "RawObservationEvidence",
     "ReferenceAdjustmentError",
     "ReferenceConflictError",
     "ReferenceCoverageError",
@@ -64,10 +83,15 @@ __all__ = [
     "SourceGovernanceRecord",
     "SourceProvenance",
     "VerificationStatus",
+    "VerifiedAdjustmentSource",
+    "build_adjustment_view",
     "build_synthetic_reference_fixture_bundle",
     "compute_cumulative_price_factor",
     "compute_price_adjustment_ratio",
+    "corporate_action_revision_sha256",
     "default_external_source_governance",
     "default_source_acquisition_checklist",
+    "load_adjustment_manifest",
     "prioritized_acquisition_roadmap",
+    "write_adjustment_manifest",
 ]

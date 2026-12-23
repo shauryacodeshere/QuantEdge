@@ -96,7 +96,8 @@ def _working_reason(proposal: TradeProposal, account: AccountState, *, sizing: b
         return Reason.DUPLICATE_ORDER
     leg = proposal.intent.legs[0]
     if leg.side == OrderSide.BUY and any(
-        order.instrument_id == leg.instrument_id and (not sizing or order.side == OrderSide.SELL)
+        order.instrument_id == leg.instrument_id
+        and (not sizing or (order.side == OrderSide.SELL and not order.verified_owner_stop))
         for order in orders
     ):
         return Reason.WORKING_ORDER_CONFLICT

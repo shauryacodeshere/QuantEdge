@@ -360,3 +360,35 @@ The response can submit one inventory-backed market exit after a later eligible 
 The governed delivery simulator reconciles one owner from open acquisition lots and working BUY and SELL reservations. It applies the restriction to admission, matching, stop replacement and F3 recovery. An instrument is available for a new strategy after the previous inventory, orders and reservations resolve. The flat-entry requirement also blocks same-owner scale-ins. Phase 5D.2B retains owner-selective accounting. [Execution matrix](RISK_EXECUTION_MATRIX.md)
 
 Named replay fixtures exercise sparse, intermediate, delayed and protection-failure timelines. Reporting derives eligibility and observed opportunities from the actual orders and fixture observations. Matching continues to use the existing causal and liquidity rules. [Benchmark evidence](GOVERNED_EXECUTION_BENCHMARK.md)
+
+### Phase 5D.2A closing valuation and protection timing
+
+The opt-in local governed path keeps scheduled close, market availability and simulator processing separate. Final-price evidence accumulates in the loss journal and is finalized using current accounting only after all required prices arrive within the bounded window. Higher-timeframe-only or incomplete observations cannot supply execution-session closes. The next session requires the prior verified close even if positions can still be reduced under its halt.
+
+Protective orders are submitted on fill recognition. Matching requires an entire observed bar from the eligible time. Replay separates pending stop activation from installation failure and carries first opportunity availability and processing in its diagnostics. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.2B owner-selective delivery
+
+The governed simulator admits a separate BUY for each eligible strategy and uses one portfolio cash and loss book. The accountant binds orders and reservations to known strategies. The position ledger uses FIFO within the selling owner, realizes basis and fees from those lots, and reconciles residual lots across the account. Reports derive per-owner P&L from the same entries and marks.
+
+Each owner has independent stop and recovery reservations. Aggregate entry checks count the combined instrument exposure and use the lowest verified stop as a conservative bound. Strategy allocation uses its own stop. Cross-owner emergency coordination and persistent execution recovery remain separate work. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.2C governed synthetic intraday
+
+The local governed replay can bind owner-selective product accounting and a versioned intraday execution policy. Strategy risk groups keep their product mapping. The ledger keeps one instrument aggregate for cash, valuation and portfolio exposure, with inventory, reservations and FIFO consumption resolved by explicit owner and product. A strategy must be flat in an instrument before opening another position there. Distinct owners can hold intraday and delivery lots in the same instrument.
+
+After the cutoff the simulator cancels pending intraday entries before matching. At the first processed square-off cutoff it schedules owner-specific market exits after the current batch. The scheduler uses the last verified continuous session segment. An authorized operator can request owner-specific emergency reduction across products. Each handoff uses the existing local lifecycle and accounting transaction. Matching alone records fills. The warehouse replay, broker integration and durable execution recovery remain outside this boundary.
+
+### Phase 5D.2D governed warehouse research
+
+`quantedge.research.governed_warehouse.run_governed_warehouse_replay` is the explicit opt-in Python entry point. It verifies the sealed synthetic warehouse and reference archive, streams the existing chronological observations and supplies them to the existing governed replay and OHLC simulator. The simulator owns admission, pre-match risk revalidation, protection, accounting, settlement and loss handling. The warehouse layer translates time-bounded strategy signals into scoped intents and uses the existing stop replacement for inventory-backed owner exits.
+
+The warehouse path captures a fresh loss journal per replay. It can accept predeclared synthetic operator commands on the monotonic processing clock. Reference and real-data readiness are separate from the scope of this execution report. Legacy order managers, the legacy result store, experiment execution and walk-forward execution retain their existing entry points and cannot adopt this artifact as governed evidence.
+
+Phase 5D.4 keeps canonical warehouse verification and execution reference objects at the execution boundary. Research comparisons use a logical candle digest, while the full report binds each physical seal. Strategy validation and decision callbacks receive a projected instrument view. The governed simulator shares its causal valuation mark rule with research replay and retains separate eligibility for execution.
+
+Phase 1C.5G adds a local Global Datafeeds adapter in `market_data` and a diagnostic coordinator in `quality`. The adapter reuses instrument lookup, observed exchange sessions and the canonical candle contract. The coordinator uses bounded batches and a disposable SQLite index for cross-member duplicate detection, sorted fingerprints and pair comparison. The local CLI is read-only with respect to source files and the warehouse. Existing ingestion and publication gates remain separate.
+
+### Phase 1C.5H.1 split and bonus research views
+
+`reference_data.adjustments` uses the existing revisioned corporate-action ledger, exact factor functions and canonical raw candle contract. It selects a verified evidence snapshot for one instrument and decision, builds cumulative factors by effective date and returns separate immutable research values. The manifest records the input and derived observation digests and exact revision evidence. Its local write and verified read path is independent of the warehouse. Feature consumers require an explicit research adapter before using fractional adjusted share volume. Replay, portfolio accounting and operational approval paths retain their existing contracts.

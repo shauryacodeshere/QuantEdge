@@ -23,10 +23,13 @@ from quantedge.backtesting.liquidity import (
 )
 from quantedge.backtesting.orders import (
     TERMINAL_ORDER_STATUSES,
+    EntryRevalidationEvidence,
     ExecutionDiagnostics,
     ExecutionProfile,
     ExecutionReport,
     FillRecord,
+    LiquidationEvent,
+    LiquidationScope,
     OrderAuditEvent,
     OrderExecutionError,
     OrderStateMachine,
@@ -58,6 +61,7 @@ from quantedge.market_data import (
     SessionClassification,
     SessionType,
     Timeframe,
+    TradingDayEntry,
 )
 from quantedge.portfolio import (
     AcquisitionLot,
@@ -86,6 +90,7 @@ from quantedge.risk import (
     LossControlError,
     LossMonitor,
     LossState,
+    LossStatus,
     MarketEvidence,
     PendingBuyRisk,
     PositionRiskEvidence,
@@ -101,7 +106,7 @@ from quantedge.risk import (
     evaluate_pretrade,
     fingerprint,
 )
-from quantedge.risk.loss import valuation_fingerprint
+from quantedge.risk.loss import ClosingMark, ClosingValuation, valuation_fingerprint
 from quantedge.strategies.contracts import CandleObservation, ObservationBatch
 
 
@@ -127,6 +132,22 @@ class OutOfRangeFillPricePolicy(StrEnum):
     REJECT_FILL = "REJECT_FILL"
 
 
+class GovernedIntradayPolicy(BaseModel):
+    """Calendar-relative windows for synthetic cash-equity research."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal["1.0.0"] = "1.0.0"
+    entry_cutoff_minutes: int = Field(strict=True, ge=2, le=120)
+    square_off_lead_minutes: int = Field(strict=True, ge=1, le=119)
+
+    @model_validator(mode="after")
+    def _validate_windows(self) -> GovernedIntradayPolicy:
+        if self.entry_cutoff_minutes <= self.square_off_lead_minutes:
+            raise ValueError("The entry cutoff must precede square-off.")
+        return self
+
+
 class SimulationExecutionPolicy(BaseModel):
     """Immutable, fail-closed simulation policy for OHLC equity execution."""
 
@@ -149,6 +170,12 @@ class SimulationExecutionPolicy(BaseModel):
     allow_post_close_execution: bool = Field(default=False)
     allow_special_session_execution: bool = Field(default=True)
     require_verified_calendar: bool = Field(default=True)
+    protection_activation_delay_seconds: int = Field(
+        default=0, strict=True, ge=0, le=300, exclude_if=lambda value: value == 0
+    )
+    governed_intraday: GovernedIntradayPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     equity_only: Literal[True] = True
     short_selling_disabled: Literal[True] = True
     leverage_disabled: Literal[True] = True
@@ -230,7 +257,8 @@ class _ProtectionFailure:
         return self.fill.visible_to_strategy_at_utc
 
 
-def _instrument_as_known(instrument: Instrument, at: datetime) -> Instrument:
+def _instrument_execution_evidence(instrument: Instrument, at: datetime) -> Instrument:
+    """Bind executable reference data for matching, separate from the strategy projection."""
     return instrument.model_copy(
         update={
             "lifecycle_events": tuple(
@@ -275,23 +303,63 @@ class OhlcExecutionSimulator:
         audit_protection: bool = False,
         loss_monitor: LossMonitor | None = None,
         governed_policy: RiskPolicy | None = None,
+        record_entry_revalidation: bool = False,
         _commit_fault_hook: Callable[[str], None] | None = None,
     ) -> None:
         self._policy = policy or SimulationExecutionPolicy()
         self._accountant = accountant
+        if (
+            accountant is not None
+            and accountant.policy.owner_selective_lots
+            and (
+                governed_policy is None
+                or governed_policy.loss is None
+                or governed_policy.loss.closing_grace_seconds is None
+            )
+        ):
+            raise OrderExecutionError(
+                "Owner-selective accounting requires causal governed delivery."
+            )
         if loss_monitor is not None and (
             accountant is None or loss_monitor.portfolio_id != accountant.policy.portfolio_id
         ):
             raise OrderExecutionError("Loss monitor must match the simulator accounting portfolio.")
         self._loss_monitor = loss_monitor
         self._mutation_lock = RLock()
+        if record_entry_revalidation and governed_policy is None:
+            raise OrderExecutionError("Entry revalidation evidence requires governed execution.")
+        self._record_entry_revalidation = record_entry_revalidation
+        self._entry_revalidation: list[EntryRevalidationEvidence] = []
         self._governed_policy = governed_policy
         self._governed_entries: dict[str, _GovernedEntry] = {}
         self._entry_controls_faulted = False
-        self._protection_failures: dict[str, _ProtectionFailure] = {}
+        self._protection_failures: dict[tuple[str, str], _ProtectionFailure] = {}
         self._failed_protection_cancellations: set[str] = set()
         self._used_pretrade_checks = False
         self._governed_cutoff: datetime | None = None
+        self._mark_ends: dict[str, datetime] = {}
+        self._intraday_session: TradingDayEntry | None = None
+        self._liquidation_events: list[LiquidationEvent] = []
+        self._square_off_attempts: set[LiquidationScope] = set()
+        self._emergency_scopes: set[LiquidationScope] = set()
+        self._intraday_session_finalized = False
+        self._intraday_rollover_failed = False
+        if self.governed_intraday != (
+            accountant is not None and accountant.policy.owner_selective_products
+        ) or (
+            self.governed_intraday
+            and (
+                not self.causal_session_handling
+                or self._policy.execution_timeframe != Timeframe.M1
+                or accountant is None
+                or self._policy.governed_intraday is None
+                or accountant.policy.intraday_square_off_lead_minutes
+                != self._policy.governed_intraday.square_off_lead_minutes
+            )
+        ):
+            raise OrderExecutionError(
+                "Governed intraday requires matching causal execution and accounting policies."
+            )
         if governed_policy is not None:
             if (
                 accountant is None
@@ -316,6 +384,8 @@ class OhlcExecutionSimulator:
                     "Governed simulation requires full policy and flat delivery accounting."
                 )
             checkpoint = loss_monitor.state()
+            if self.causal_session_handling:
+                self._governed_cutoff = checkpoint.evaluated_at_utc
             restored = accountant.risk_valuation(
                 as_of_utc=checkpoint.last_good.marked_at_utc,
                 max_quote_age_seconds=loss_monitor.limits.max_valuation_age_seconds,
@@ -574,7 +644,7 @@ class OhlcExecutionSimulator:
                 else:
                     exposure = self._pretrade_exposure(accountant, account, position_risk)
                 if exposure is not None and policy.allocation is not None:
-                    allocation = self._pretrade_allocation(accountant, exposure)
+                    allocation = self._pretrade_allocation(accountant, exposure, at=as_of_utc)
                 quote = partial(
                     self._estimate_pretrade_buy_cash,
                     accountant,
@@ -611,7 +681,7 @@ class OhlcExecutionSimulator:
             ):
                 guarded_reason = Reason.UNVERIFIED_PROTECTION
             elif self._governed_policy is not None:
-                guarded_reason = self._governed_submission_reason(intent, policy)
+                guarded_reason = self._governed_submission_reason(intent, policy, as_of_utc)
         if guarded_reason is not None:
             decision = decision.model_copy(
                 update={
@@ -692,6 +762,7 @@ class OhlcExecutionSimulator:
                                 order,
                                 bound - proposal.protective_stop,
                                 absolute_stop=proposal.protective_stop,
+                                strategy_id=order.strategy_id if self.owner_selective else "",
                             )
         else:
             orders = self.submit_intent(
@@ -761,6 +832,146 @@ class OhlcExecutionSimulator:
             )
         return tuple(results)
 
+    @property
+    def causal_session_handling(self) -> bool:
+        return (
+            self._governed_policy is not None
+            and self._loss_monitor is not None
+            and self._loss_monitor.limits.closing_grace_seconds is not None
+        )
+
+    @property
+    def owner_selective(self) -> bool:
+        return self._accountant is not None and self._accountant.policy.owner_selective_lots
+
+    @property
+    def governed_intraday(self) -> bool:
+        return self._policy.governed_intraday is not None
+
+    @property
+    def intraday_rollover_failed(self) -> bool:
+        return self._intraday_rollover_failed
+
+    def _owner_quantity(self, name: str, strategy: str) -> int:
+        if self.owner_selective and self._accountant is not None:
+            return self._accountant.position_ledger.quantity_for_owner(name, strategy)
+        return self.position_for(name)
+
+    def _owner_available(self, name: str, strategy: str) -> int:
+        if self.owner_selective and self._accountant is not None:
+            return self._accountant.position_ledger.available_for_owner(name, strategy)
+        return self.available_to_sell_for(name)
+
+    def _owner_inventory_valid(self, name: str) -> bool:
+        if not self.owner_selective or self._accountant is None:
+            return self._governed_owner(name)[0]
+        accountant = self._accountant
+        ledger = accountant.position_ledger
+        position = ledger.get_position(name)
+        lots = position.open_lots
+        if (
+            sum(lot.remaining_qty for lot in lots) != position.quantity
+            or len({lot.fill_id for lot in lots}) != len(lots)
+            or any(
+                (order := self._acquisition_order(lot, name)) is None
+                or lot.strategy_id != order.strategy_id
+                or accountant.admitted_order_owner(order.order_id)
+                != (order.strategy_id, name, OrderSide.BUY)
+                or (not self.governed_intraday and lot.product_type != ProductType.DELIVERY)
+                for lot in lots
+            )
+        ):
+            return False
+        reserved = 0
+        for order in self.active_orders_snapshot(name):
+            product = accountant.admitted_order_product(order.order_id)
+            if (
+                product is None
+                or product
+                != (order.product_type if self.governed_intraday else ProductType.DELIVERY)
+                or accountant.admitted_order_owner(order.order_id)
+                != (
+                    order.strategy_id,
+                    name,
+                    order.side,
+                )
+            ):
+                return False
+            if order.side == OrderSide.BUY:
+                plan = self._governed_entries.get(order.order_id)
+                if (
+                    plan is None
+                    or plan.proposal.intent.strategy_id != order.strategy_id
+                    or plan.proposal.intent.legs[0].instrument_id != name
+                    or plan.proposal.intent.product_type != product
+                    or accountant.cash_ledger.reserved_for_order(order.order_id) <= 0
+                ):
+                    return False
+            else:
+                if (
+                    order.exit_coordination_group is not None
+                    or ledger.product_for_owner(name, order.strategy_id) != product
+                    or ledger.reservation_owner(name, order.order_id) != order.strategy_id
+                    or ledger.sell_reservation_quantity(name, order.order_id)
+                    != order.remaining_quantity
+                    or ledger.available_for_owner(name, order.strategy_id) < 0
+                ):
+                    return False
+                reserved += order.remaining_quantity
+        return reserved == ledger.reserved_sell_for(name) == position.reserved_sell_quantity
+
+    def _owner_backed_order(self, name: str, strategy: str) -> bool:
+        if self.owner_selective:
+            return self._owner_inventory_valid(name) and self._owner_quantity(name, strategy) > 0
+        return self._governed_owner(name) == (True, strategy)
+
+    def _owner_stop(self, name: str, strategy: str, at: datetime) -> SimulatedOrder | None:
+        quantity = self._owner_quantity(name, strategy)
+        if not quantity:
+            return None
+        return next(
+            (
+                order
+                for order in self.active_orders_snapshot(name)
+                if order.strategy_id == strategy
+                and order.order_type == OrderType.STOP_MARKET
+                and order.side == OrderSide.SELL
+                and order.status == OrderStatus.TRIGGER_PENDING
+                and not order.stop_triggered
+                and order.updated_at_utc <= at
+                and order.earliest_executable_time_utc <= at
+                and order.remaining_quantity == quantity
+            ),
+            None,
+        )
+
+    def position_stop_evidence(self, name: str, at: datetime) -> tuple[Decimal, datetime] | None:
+        accountant = self._accountant
+        if not self.owner_selective or accountant is None or not self._owner_inventory_valid(name):
+            return None
+        owners = sorted(
+            {
+                lot.strategy_id
+                for lot in accountant.position_ledger.get_position(name).open_lots
+                if lot.strategy_id is not None
+            }
+        )
+        levels: list[Decimal] = []
+        eligible: list[datetime] = []
+        for owner in owners:
+            stop = self._owner_stop(name, owner, at)
+            if stop is None or stop.stop_price is None:
+                return None
+            levels.append(stop.stop_price)
+            eligible.append(stop.earliest_executable_time_utc)
+        return (min(levels), max(eligible)) if levels else None
+
+    def protection_risk_available_at(self, order: SimulatedOrder) -> datetime | None:
+        accepted = order.accepted_at_utc
+        if self.causal_session_handling and accepted is not None:
+            return max(accepted, order.earliest_executable_time_utc)
+        return accepted
+
     def _verified_position_protection(
         self,
         evidence: tuple[PositionRiskEvidence, ...],
@@ -789,6 +1000,13 @@ class OhlcExecutionSimulator:
                 )
             ):
                 return False
+            if self.owner_selective:
+                if self.position_stop_evidence(mark.instrument_id, at) != (
+                    row.protective_stop,
+                    row.stop_available_at_utc,
+                ):
+                    return False
+                continue
             if not any(
                 order.side == OrderSide.SELL
                 and order.order_type == OrderType.STOP_MARKET
@@ -796,7 +1014,7 @@ class OhlcExecutionSimulator:
                 and not order.stop_triggered
                 and order.remaining_quantity == row.quantity
                 and order.stop_price == row.protective_stop
-                and order.accepted_at_utc == row.stop_available_at_utc
+                and self.protection_risk_available_at(order) == row.stop_available_at_utc
                 and order.earliest_executable_time_utc <= at
                 and order.updated_at_utc <= at
                 and ledger.sell_reservation_quantity(
@@ -809,7 +1027,9 @@ class OhlcExecutionSimulator:
                 return False
         return True
 
-    def _governed_submission_reason(self, intent: OrderIntent, policy: RiskPolicy) -> Reason | None:
+    def _governed_submission_reason(
+        self, intent: OrderIntent, policy: RiskPolicy, at: datetime
+    ) -> Reason | None:
         if policy != self._governed_policy:
             return Reason.LOSS_POLICY_MISMATCH
         leg = intent.legs[0]
@@ -819,12 +1039,27 @@ class OhlcExecutionSimulator:
         ):
             return Reason.DUPLICATE_ORDER
         if leg.side == OrderSide.SELL:
-            return None if self._governed_owns(intent) else Reason.STRATEGY_OWNERSHIP_CONFLICT
+            if not self._governed_owns(intent):
+                return Reason.STRATEGY_OWNERSHIP_CONFLICT
+            if self.governed_intraday and (
+                not self._valid_governed_exit(intent, at)
+                or leg.order_type not in (OrderType.MARKET, OrderType.STOP_MARKET)
+            ):
+                return Reason.UNSUPPORTED_INTENT
+            return None
         if self._entry_controls_faulted:
             return Reason.LOSS_SYSTEM_HALT
-        if intent.product_type != ProductType.DELIVERY or leg.time_in_force != TimeInForce.IOC:
+        if leg.time_in_force != TimeInForce.IOC or not (
+            intent.product_type == ProductType.DELIVERY
+            or (intent.product_type == ProductType.INTRADAY and self.governed_intraday)
+        ):
             return Reason.UNSUPPORTED_INTENT
-        if not self._governed_entry_ownership_clear(leg.instrument_id):
+        if intent.product_type == ProductType.INTRADAY and (
+            not self._intraday_entry_open(at)
+            or not self._intraday_entry_open(intent.earliest_executable_time_utc)
+        ):
+            return Reason.INTRADAY_ENTRY_WINDOW_CLOSED
+        if not self._governed_entry_ownership_clear(leg.instrument_id, intent.strategy_id):
             return Reason.STRATEGY_OWNERSHIP_CONFLICT
         return None
 
@@ -899,17 +1134,23 @@ class OhlcExecutionSimulator:
             return False, None
         return True, next(iter(owners), None)
 
-    def _governed_entry_ownership_clear(self, instrument_id: str) -> bool:
+    def _governed_entry_ownership_clear(self, instrument_id: str, strategy: str) -> bool:
         accountant = self._accountant
         return (
             accountant is not None
-            and self._governed_owner(instrument_id) == (True, None)
+            and (
+                self._owner_inventory_valid(instrument_id)
+                and self._owner_quantity(instrument_id, strategy) == 0
+                if self.owner_selective
+                else self._governed_owner(instrument_id) == (True, None)
+            )
             and all(
                 plan.proposal.intent.legs[0].instrument_id != instrument_id
+                or (self.owner_selective and plan.proposal.intent.strategy_id != strategy)
                 for plan in self._governed_entries.values()
             )
             and all(
-                self._governed_owner(position.instrument_id)[0]
+                self._owner_inventory_valid(position.instrument_id)
                 for position in accountant.position_ledger.open_positions()
             )
             and accountant.cash_ledger.reserved_cash
@@ -920,12 +1161,22 @@ class OhlcExecutionSimulator:
         )
 
     def _governed_owns(self, intent: OrderIntent) -> bool:
-        if len(intent.legs) != 1 or intent.product_type != ProductType.DELIVERY:
+        if len(intent.legs) != 1 or intent.product_type is None:
             return False
         instrument_id = intent.legs[0].instrument_id
-        return self.position_for(instrument_id) > 0 and self._governed_owner(instrument_id) == (
-            True,
-            intent.strategy_id,
+        if self.governed_intraday:
+            if (
+                self._accountant is None
+                or self._accountant.position_ledger.product_for_owner(
+                    instrument_id, intent.strategy_id
+                )
+                != intent.product_type
+            ):
+                return False
+        elif intent.product_type != ProductType.DELIVERY:
+            return False
+        return self._owner_quantity(instrument_id, intent.strategy_id) > 0 and (
+            self._owner_backed_order(instrument_id, intent.strategy_id)
         )
 
     @contextmanager
@@ -962,6 +1213,7 @@ class OhlcExecutionSimulator:
         matching: _MatchingEvidence | None,
         calendar: ExchangeCalendar,
         registry: InstrumentRegistry,
+        at: datetime,
     ) -> tuple[int, str]:
         policy, accountant, monitor = self._governed_policy, self._accountant, self._loss_monitor
         if (
@@ -973,18 +1225,29 @@ class OhlcExecutionSimulator:
             or self._entry_controls_faulted
         ):
             return 0, "GOVERNED_APPROVAL_INVALIDATED"
-        if self._governed_owner(order.instrument_id) != (True, order.strategy_id):
+        if not (
+            self._owner_inventory_valid(order.instrument_id)
+            if self.owner_selective
+            else self._governed_owner(order.instrument_id) == (True, order.strategy_id)
+        ):
             return 0, "GOVERNED_REVALIDATION:strategy_ownership_conflict"
-        opened, at = bar.bar_open_time_utc, bar.effective_availability_time_utc
+        opened = bar.bar_open_time_utc
+        if entry.proposal.intent.product_type == ProductType.INTRADAY and (
+            not self._intraday_entry_open(opened) or not self._intraday_entry_open(at)
+        ):
+            return 0, "INTRADAY_ENTRY_WINDOW_CLOSED"
         ledger = accountant.cash_ledger
         current_instrument = registry.find(order.instrument_id)
-        admitted_reference = _instrument_as_known(entry.instrument.instrument, execution_at)
+        admitted_reference = _instrument_execution_evidence(
+            entry.instrument.instrument, execution_at
+        )
         if (
             opened.astimezone(IST).date() != entry.approval.decided_at_utc.astimezone(IST).date()
             or opened < entry.approval.decided_at_utc
             or at - entry.market.event_at_utc > timedelta(seconds=policy.max_market_age_seconds)
             or current_instrument is None
-            or _instrument_as_known(current_instrument, execution_at) != admitted_reference
+            or _instrument_execution_evidence(current_instrument, execution_at)
+            != admitted_reference
             or matching.initial_state != entry.economics
             or matching.current_state != accountant.entry_risk_state()
             or ledger.reserved_cash
@@ -1017,9 +1280,22 @@ class OhlcExecutionSimulator:
 
         positions = []
         for position in accountant.position_ledger.open_positions():
-            if not self._governed_owner(position.instrument_id)[0]:
+            if not self._owner_inventory_valid(position.instrument_id):
                 return 0, "GOVERNED_REVALIDATION:strategy_ownership_conflict"
             mark = matching.marks.get(position.instrument_id)
+            if self.owner_selective:
+                protection = self.position_stop_evidence(position.instrument_id, at)
+                if mark is None or protection is None:
+                    return 0, "GOVERNED_REVALIDATION:unverified_protection"
+                positions.append(
+                    PositionRiskEvidence(
+                        quantity=position.quantity,
+                        market=mark,
+                        protective_stop=protection[0],
+                        stop_available_at_utc=protection[1],
+                    )
+                )
+                continue
             stop = next(
                 (
                     active
@@ -1037,7 +1313,7 @@ class OhlcExecutionSimulator:
                     market=mark,
                     quantity=position.quantity,
                     protective_stop=stop.stop_price,
-                    stop_available_at_utc=stop.accepted_at_utc,
+                    stop_available_at_utc=self.protection_risk_available_at(stop),
                 )
             )
         position_risk = tuple(positions)
@@ -1072,7 +1348,7 @@ class OhlcExecutionSimulator:
             account=account,
             exposure=exposure,
             entry_bound=entry.bound,
-            allocation=self._pretrade_allocation(accountant, exposure),
+            allocation=self._pretrade_allocation(accountant, exposure, at=at),
             concentration=entry.concentration,
             loss=projected.admission,
         )
@@ -1145,7 +1421,7 @@ class OhlcExecutionSimulator:
             bar.instrument_id,
         )
 
-    def _protected_quantity(self, instrument_id: str) -> int:
+    def _protected_quantity(self, instrument_id: str, strategy: str) -> int:
         """Count working stop quantities that have a matching inventory reservation."""
         if self._accountant is None:
             return 0
@@ -1156,10 +1432,14 @@ class OhlcExecutionSimulator:
             if order.side == OrderSide.SELL
             and order.order_type == OrderType.STOP_MARKET
             and order.exit_coordination_group is None
+            and (
+                not self.owner_selective
+                or ledger.reservation_owner(instrument_id, order.order_id) == strategy
+            )
             and ledger.sell_reservation_quantity(instrument_id, order.order_id)
             == order.remaining_quantity
         )
-        return min(protected, self.position_for(instrument_id))
+        return min(protected, self._owner_quantity(instrument_id, strategy))
 
     def _submit_protection_exit(
         self,
@@ -1181,8 +1461,13 @@ class OhlcExecutionSimulator:
             execution_mode=ExecutionMode.BACKTEST,
             event_time_utc=at,
             processing_time_utc=at,
-            earliest_executable_time_utc=at,
-            product_type=ProductType.DELIVERY,
+            earliest_executable_time_utc=at
+            + timedelta(
+                seconds=self._policy.protection_activation_delay_seconds
+                if self.causal_session_handling and stop_price is not None
+                else 0
+            ),
+            product_type=source.product_type or ProductType.DELIVERY,
             legs=(
                 OrderIntentLeg(
                     instrument_id=fill.instrument_id,
@@ -1192,7 +1477,9 @@ class OhlcExecutionSimulator:
                     if stop_price is not None
                     else OrderType.MARKET,
                     stop_price=stop_price,
-                    time_in_force=TimeInForce.GTC,
+                    time_in_force=TimeInForce.DAY
+                    if source.product_type == ProductType.INTRADAY
+                    else TimeInForce.GTC,
                 ),
             ),
             estimated_notional=fill.execution_price * quantity,
@@ -1211,9 +1498,10 @@ class OhlcExecutionSimulator:
         registry: InstrumentRegistry,
     ) -> None:
         name, at = fill.instrument_id, fill.visible_to_strategy_at_utc
-        held = self.position_for(name)
-        uncovered = held - self._protected_quantity(name)
-        quantity = min(uncovered, self.available_to_sell_for(name))
+        strategy = self._machines[fill.order_id].order.strategy_id
+        held = self._owner_quantity(name, strategy)
+        uncovered = held - self._protected_quantity(name, strategy)
+        quantity = min(uncovered, self._owner_available(name, strategy))
         reason = "PROTECTION_INVENTORY_ENCUMBERED"
         if quantity:
             try:
@@ -1225,7 +1513,7 @@ class OhlcExecutionSimulator:
             else:
                 if stop.status == OrderStatus.REJECTED:
                     reason = stop.rejection_reason or "PROTECTION_REJECTED"
-                elif self._protected_quantity(name) == held:
+                elif self._protected_quantity(name, strategy) == held:
                     return
                 else:
                     reason = "PROTECTION_PARTIAL_COVERAGE"
@@ -1239,9 +1527,9 @@ class OhlcExecutionSimulator:
             entry.stop,
             reason,
             held,
-            self._protected_quantity(name),
+            self._protected_quantity(name, strategy),
         )
-        self._protection_failures[name] = failure
+        self._protection_failures[name, strategy] = failure
         self._entry_controls_faulted = True
         self._persist_protection_halt(failure, at)
         self._cancel_protection_failure_buys(at)
@@ -1272,14 +1560,15 @@ class OhlcExecutionSimulator:
                 self._failed_protection_cancellations.add(order_id)
 
     def _recover_unprotected_exposure(
-        self, bar: CandleObservation, registry: InstrumentRegistry
+        self,
+        bar: CandleObservation,
+        registry: InstrumentRegistry,
+        at: datetime,
+        failure: _ProtectionFailure,
     ) -> None:
-        name, at = bar.instrument_id, bar.effective_availability_time_utc
-        failure = self._protection_failures.get(name)
-        if failure is None:
-            return
-        held = self.position_for(name)
-        uncovered = held - self._protected_quantity(name)
+        name, strategy = bar.instrument_id, failure.strategy_id
+        held = self._owner_quantity(name, strategy)
+        uncovered = held - self._protected_quantity(name, strategy)
         if uncovered == 0:
             if failure.resolved_at is None:
                 failure.resolved_at = at
@@ -1289,7 +1578,7 @@ class OhlcExecutionSimulator:
         failure.resolved_at = None
         if failure.recovery_failed or at <= failure.at:
             return
-        if self._governed_owner(name) != (True, failure.strategy_id):
+        if not self._owner_backed_order(name, strategy):
             failure.recovery_reason = "RECOVERY_UNVERIFIED_OWNERSHIP"
             return
         instrument = registry.find(name)
@@ -1310,7 +1599,7 @@ class OhlcExecutionSimulator:
         if failure.recovery_attempted_at is not None:
             failure.recovery_reason = None
             return
-        quantity = min(uncovered, self.available_to_sell_for(name))
+        quantity = min(uncovered, self._owner_available(name, strategy))
         quantity -= quantity % lot
         if not quantity:
             failure.recovery_reason = "RECOVERY_NO_UNRESERVED_LOT"
@@ -1345,9 +1634,9 @@ class OhlcExecutionSimulator:
         self, observed_through: datetime | None
     ) -> tuple[ProtectionFailureEvidence, ...]:
         output = []
-        for name, failure in self._protection_failures.items():
-            held = self.position_for(name)
-            protected = self._protected_quantity(name)
+        for (name, strategy), failure in self._protection_failures.items():
+            held = self._owner_quantity(name, strategy)
+            protected = self._protected_quantity(name, strategy)
             uncovered = held - protected
             terminal = failure.resolved_at if not uncovered else None
             through = terminal or max(
@@ -1419,6 +1708,12 @@ class OhlcExecutionSimulator:
         except LossControlError:
             return None
         receipt = state.admission
+        if (
+            self.causal_session_handling
+            and state.last_good.closing is not None
+            and state.last_good.session_date == at.astimezone(IST).date()
+        ):
+            return None
         if receipt.blocks_entries or receipt.evaluated_at_utc != at:
             return receipt
         valuation = self._loss_valuation(at)
@@ -1504,9 +1799,14 @@ class OhlcExecutionSimulator:
         """Reset a recovered halt using simulator-verified pending orders and valuation."""
         if self._loss_monitor is None:
             raise OrderExecutionError("No loss monitor is attached.")
+        if self.governed_intraday and (
+            self._entry_controls_faulted
+            or any(scope in self._emergency_scopes for scope in self._liquidation_inventory())
+        ):
+            raise OrderExecutionError("Reset requires resolution of coordinated exit failures.")
         if self._protection_failures and any(
-            self.position_for(name) > self._protected_quantity(name)
-            for name in self._protection_failures
+            self._owner_quantity(name, strategy) > self._protected_quantity(name, strategy)
+            for name, strategy in self._protection_failures
         ):
             raise OrderExecutionError("Reset requires resolution of unprotected exposure.")
         state = self._loss_monitor.state()
@@ -1521,7 +1821,11 @@ class OhlcExecutionSimulator:
         )
 
     def _pretrade_allocation(
-        self, accountant: PortfolioAccountant, exposure: ExposureState
+        self,
+        accountant: PortfolioAccountant,
+        exposure: ExposureState,
+        *,
+        at: datetime | None = None,
     ) -> AllocationEvidence:
         holdings = []
         for position in accountant.position_ledger.open_positions():
@@ -1533,12 +1837,18 @@ class OhlcExecutionSimulator:
                 bucket = lots_by_owner.setdefault((order.strategy_id, lot.product_type), [])
                 bucket.append((lot.remaining_qty, fingerprint(lot)))
             for (strategy, product), lots in lots_by_owner.items():
+                stop = (
+                    self._owner_stop(position.instrument_id, strategy, at)
+                    if self.owner_selective and at is not None
+                    else None
+                )
                 holdings.append(
                     StrategyHolding(
                         instrument_id=position.instrument_id,
                         strategy_id=strategy,
                         product_type=product,
                         quantity=sum(quantity for quantity, _ in lots),
+                        owner_stop=None if stop is None else stop.stop_price,
                         acquisition_sha256=hashlib.sha256(
                             "".join(sorted(digest for _, digest in lots)).encode()
                         ).hexdigest(),
@@ -1571,6 +1881,9 @@ class OhlcExecutionSimulator:
             if (machine := self._machines[order_id]).order.status not in TERMINAL_ORDER_STATUSES
         )
         account_id = accountant.policy.portfolio_id
+        scoped_exit = self.owner_selective and leg.side == OrderSide.SELL
+        strategy = intent.strategy_id
+        ledger = accountant.position_ledger
         # A retroactive caller must not attest current (potentially future) ledger state.
         state_at = max(
             at,
@@ -1587,9 +1900,15 @@ class OhlcExecutionSimulator:
             available_at_utc=state_at,
             instrument_id=leg.instrument_id,
             available_cash=accountant.cash_ledger.available_cash,
-            held_quantity=position.quantity,
-            reserved_sell_quantity=position.reserved_sell_quantity,
-            available_to_sell=position.available_sell_quantity,
+            held_quantity=ledger.quantity_for_owner(leg.instrument_id, strategy)
+            if scoped_exit
+            else position.quantity,
+            reserved_sell_quantity=ledger.reserved_for_owner(leg.instrument_id, strategy)
+            if scoped_exit
+            else position.reserved_sell_quantity,
+            available_to_sell=ledger.available_for_owner(leg.instrument_id, strategy)
+            if scoped_exit
+            else position.available_sell_quantity,
             working_orders=tuple(
                 WorkingOrder(
                     instrument_id=order.instrument_id,
@@ -1598,8 +1917,19 @@ class OhlcExecutionSimulator:
                     side=order.side,
                     remaining_quantity=order.remaining_quantity,
                     reservation_group=order.exit_coordination_group,
+                    verified_owner_stop=(
+                        self.owner_selective
+                        and order.side == OrderSide.SELL
+                        and self._owner_stop(order.instrument_id, order.strategy_id, at) == order
+                        and ledger.reservation_owner(order.instrument_id, order.order_id)
+                        == order.strategy_id
+                    ),
                 )
                 for order in orders
+                if not scoped_exit
+                or order.instrument_id != leg.instrument_id
+                or order.side != OrderSide.SELL
+                or order.strategy_id == strategy
             ),
         )
 
@@ -1693,14 +2023,27 @@ class OhlcExecutionSimulator:
         ):
             raise OrderExecutionError("Replacement requires a current, governed owner intent.")
         leg = intent.legs[0]
+        if self.governed_intraday and leg.order_type == OrderType.STOP_MARKET:
+            intent = intent.model_copy(
+                update={
+                    "earliest_executable_time_utc": max(
+                        intent.earliest_executable_time_utc,
+                        at + timedelta(seconds=self._policy.protection_activation_delay_seconds),
+                    )
+                }
+            )
         if (
             leg.side != OrderSide.SELL
-            or leg.quantity != self.position_for(leg.instrument_id)
-            or leg.time_in_force != TimeInForce.GTC
+            or leg.quantity != self._owner_quantity(leg.instrument_id, intent.strategy_id)
+            or not self._valid_governed_exit(intent, at)
             or leg.order_type not in (OrderType.STOP_MARKET, OrderType.MARKET)
         ):
             raise OrderExecutionError("Replacement requires a full-position carried exit.")
-        stops = self.active_orders_snapshot(leg.instrument_id)
+        stops = tuple(
+            order
+            for order in self.active_orders_snapshot(leg.instrument_id)
+            if not self.owner_selective or order.strategy_id == intent.strategy_id
+        )
         if (
             len(stops) != 1
             or stops[0].side != OrderSide.SELL
@@ -1866,11 +2209,13 @@ class OhlcExecutionSimulator:
                     or authorization.quantity != intent.legs[0].quantity
                 ):
                     raise OrderExecutionError("Missing current governed entry authorization.")
-                if not self._governed_entry_ownership_clear(intent.legs[0].instrument_id):
+                if not self._governed_entry_ownership_clear(
+                    intent.legs[0].instrument_id, intent.strategy_id
+                ):
                     raise OrderExecutionError("Governed entry requires verified flat ownership.")
             elif (
                 not self._governed_owns(intent)
-                or intent.legs[0].time_in_force != TimeInForce.GTC
+                or not self._valid_governed_exit(intent, check_utc)
                 or intent.legs[0].order_type not in (OrderType.MARKET, OrderType.STOP_MARKET)
             ):
                 raise OrderExecutionError(
@@ -1973,8 +2318,8 @@ class OhlcExecutionSimulator:
                         )
                         self._inventory_rejected_sells += 1
                 elif self._policy.enforce_sell_inventory_reservation:
-                    available = self.available_to_sell_for(
-                        leg.instrument_id
+                    available = self._owner_available(
+                        leg.instrument_id, intent.strategy_id
                     ) - pending_intent_sell_reserved.get(leg.instrument_id, 0)
                     if leg.quantity > available:
                         rejection_reason = (
@@ -2020,6 +2365,7 @@ class OhlcExecutionSimulator:
                                 limit_price=leg.limit_price,
                                 product_type=eff_product,
                                 at_utc=check_utc,
+                                strategy_id=intent.strategy_id if self.owner_selective else None,
                             )
                         except PortfolioError as exc:
                             rejection_reason = f"PORTFOLIO_ADMISSION_REJECTED:{exc}"
@@ -2033,17 +2379,25 @@ class OhlcExecutionSimulator:
                             at_utc=check_utc,
                             reservation_key=exit_coordination_group or order_id,
                             allow_shared_group=(exit_coordination_group is not None),
+                            strategy_id=intent.strategy_id if self.owner_selective else None,
                         )
                     except PortfolioError as exc:
                         rejection_reason = f"PORTFOLIO_SELL_REJECTED:{exc}"
                         self._inventory_rejected_sells += 1
 
             initial = SimulatedOrder(
-                schema_version="1.1.0" if leg.time_in_force == TimeInForce.GTC else "1.0.0",
+                schema_version=(
+                    "1.2.0"
+                    if self.governed_intraday
+                    else "1.1.0"
+                    if leg.time_in_force == TimeInForce.GTC
+                    else "1.0.0"
+                ),
                 order_id=order_id,
                 intent_id=intent.intent_id,
                 idempotency_key=f"{intent.idempotency_key}:leg_{idx}",
                 strategy_id=intent.strategy_id,
+                product_type=intent.product_type if self.governed_intraday else None,
                 execution_mode=intent.execution_mode,
                 instrument_id=leg.instrument_id,
                 side=leg.side,
@@ -2116,6 +2470,7 @@ class OhlcExecutionSimulator:
             at_utc=at_utc,
             reservation_key=group_key,
             remaining_group_qty=rem_group,
+            strategy_id=order.strategy_id if self.owner_selective else None,
         )
 
     @_serialized
@@ -2200,6 +2555,7 @@ class OhlcExecutionSimulator:
             if (
                 order.status not in TERMINAL_ORDER_STATUSES
                 and order.time_in_force == TimeInForce.DAY
+                and order.product_type != ProductType.INTRADAY
                 and order.created_at_utc.astimezone(IST).date() <= close_ist_date
             ):
                 exp_ord = machine.expire(
@@ -2208,6 +2564,437 @@ class OhlcExecutionSimulator:
                 self._release_accountant_reservations_on_terminal(order=exp_ord, at_utc=vis)
                 expired.append(exp_ord)
         return tuple(expired)
+
+    def _intraday_bounds(self) -> tuple[datetime, datetime] | None:
+        day = self._intraday_session
+        if day is None or day.session is None:
+            return None
+        segments = day.session.segment_bounds_utc(day.trading_date)
+        return segments[0][0], segments[-1][1]
+
+    def _intraday_entry_open(self, at: datetime) -> bool:
+        policy, day, bounds = (
+            self._policy.governed_intraday,
+            self._intraday_session,
+            self._intraday_bounds(),
+        )
+        return (
+            policy is not None
+            and day is not None
+            and day.session is not None
+            and bounds is not None
+            and not self._intraday_session_finalized
+            and any(
+                start <= at < end for start, end in day.session.segment_bounds_utc(day.trading_date)
+            )
+            and at < bounds[1] - timedelta(minutes=policy.entry_cutoff_minutes)
+        )
+
+    def _valid_governed_exit(self, intent: OrderIntent, at: datetime) -> bool:
+        leg = intent.legs[0]
+        if self._intraday_rollover_failed:
+            return False
+        if intent.product_type == ProductType.DELIVERY:
+            return leg.time_in_force == TimeInForce.GTC
+        bounds = self._intraday_bounds()
+        return (
+            self.governed_intraday
+            and intent.product_type == ProductType.INTRADAY
+            and leg.time_in_force == TimeInForce.DAY
+            and bounds is not None
+            and not self._intraday_session_finalized
+            and bounds[0] <= at < bounds[1]
+            and intent.earliest_executable_time_utc < bounds[1]
+        )
+
+    @staticmethod
+    def _scope_order(scope: LiquidationScope) -> tuple[str, str, str]:
+        return scope.strategy_id, scope.instrument_id, scope.product_type.value
+
+    @staticmethod
+    def _liquidation_scope(order: SimulatedOrder) -> LiquidationScope:
+        if order.product_type is None:
+            raise OrderExecutionError("Coordinated orders require explicit product evidence.")
+        return LiquidationScope(
+            strategy_id=order.strategy_id,
+            instrument_id=order.instrument_id,
+            product_type=order.product_type,
+        )
+
+    def _liquidation_inventory(self) -> tuple[LiquidationScope, ...]:
+        if self._accountant is None:
+            return ()
+        scopes = {
+            LiquidationScope(
+                strategy_id=lot.strategy_id,
+                instrument_id=position.instrument_id,
+                product_type=lot.product_type,
+            )
+            for position in self._accountant.position_ledger.open_positions()
+            for lot in position.open_lots
+            if lot.strategy_id is not None
+        }
+        return tuple(sorted(scopes, key=self._scope_order))
+
+    def _scoped_sells(self, scope: LiquidationScope) -> tuple[SimulatedOrder, ...]:
+        return tuple(
+            order
+            for order in self.active_orders_snapshot(scope.instrument_id)
+            if order.side == OrderSide.SELL
+            and order.strategy_id == scope.strategy_id
+            and order.product_type == scope.product_type
+        )
+
+    def _liquidation_evidence(
+        self,
+        scope: LiquidationScope,
+        at: datetime,
+        *,
+        trigger: Literal["square_off", "emergency", "session_end", "replay_end", "entry_cleanup"],
+        status: Literal[
+            "exit_pending", "replacement_failed", "cancellation_failed", "unresolved_exposure"
+        ],
+        order: SimulatedOrder | None = None,
+        operator_id: str | None = None,
+        authority_sha256: str | None = None,
+    ) -> LiquidationEvent:
+        sells = self._scoped_sells(scope)
+        name, owner = scope.instrument_id, scope.strategy_id
+        held = self._owner_quantity(name, owner)
+        bounds = self._intraday_bounds()
+        stops = tuple(
+            sell
+            for sell in sells
+            if sell.order_type == OrderType.STOP_MARKET and not sell.stop_triggered
+        )
+        exits = tuple(sell for sell in sells if sell not in stops)
+        accounted_stops = tuple(
+            sell
+            for sell in stops
+            if self._accountant is not None
+            and self._accountant.position_ledger.reservation_owner(name, sell.order_id) == owner
+            and self._accountant.position_ledger.sell_reservation_quantity(name, sell.order_id)
+            == sell.remaining_quantity
+        )
+        return LiquidationEvent(
+            at_utc=at,
+            trigger=trigger,
+            status=status,
+            scope=scope,
+            quantity=held if order is None else order.remaining_quantity,
+            reserved_quantity=held - self._owner_available(name, owner),
+            unprotected_quantity=max(
+                0,
+                held
+                - sum(
+                    sell.remaining_quantity
+                    for sell in accounted_stops
+                    if sell.earliest_executable_time_utc <= at
+                ),
+            ),
+            activation_pending_quantity=sum(
+                sell.remaining_quantity
+                for sell in accounted_stops
+                if sell.earliest_executable_time_utc > at
+            ),
+            liquidation_pending_quantity=sum(sell.remaining_quantity for sell in exits),
+            exit_order_ids=tuple(sell.order_id for sell in exits)
+            if order is None
+            else (order.order_id,),
+            stop_order_ids=tuple(
+                sell.order_id for sell in sells if sell.order_type == OrderType.STOP_MARKET
+            ),
+            operator_id=operator_id,
+            authority_sha256=authority_sha256,
+            scheduled_close_utc=(
+                bounds[1] if scope.product_type == ProductType.INTRADAY and bounds else None
+            ),
+            calendar_sha256=(
+                fingerprint(self._intraday_session) if self._intraday_session is not None else None
+            ),
+        )
+
+    def _coordinate_liquidation(
+        self,
+        scope: LiquidationScope,
+        *,
+        trigger: Literal["square_off", "emergency"],
+        at: datetime,
+        registry: InstrumentRegistry,
+        operator_id: str | None = None,
+        authority_sha256: str | None = None,
+    ) -> None:
+        name, owner = scope.instrument_id, scope.strategy_id
+        stops = tuple(
+            order
+            for order in self._scoped_sells(scope)
+            if order.order_type == OrderType.STOP_MARKET and not order.stop_triggered
+        )
+        snapshots = {
+            stop.order_id: self._machines[stop.order_id].snapshot_state() for stop in stops
+        }
+        status: Literal["exit_pending", "replacement_failed", "cancellation_failed"] = (
+            "exit_pending"
+        )
+        cancelling = False
+        try:
+            if not self._owner_backed_order(name, owner):
+                raise OrderExecutionError("Inventory and exit reservations did not reconcile.")
+            with self._admission_transaction(name):
+                try:
+                    cancelling = True
+                    for stop in stops:
+                        self._cancel_order(
+                            stop.order_id, at_utc=at, reason=f"GOVERNED_{trigger.upper()}_HANDOFF"
+                        )
+                    cancelling = False
+                    available = self._owner_available(name, owner)
+                    if available:
+                        intent_id = (
+                            f"{trigger}_{fingerprint(scope)[:16]}_{self._order_sequence + 1}"
+                        )
+                        intent = OrderIntent(
+                            intent_id=intent_id,
+                            idempotency_key=intent_id,
+                            signal_id=intent_id,
+                            strategy_id=owner,
+                            execution_mode=ExecutionMode.BACKTEST,
+                            event_time_utc=at,
+                            processing_time_utc=at,
+                            earliest_executable_time_utc=at,
+                            product_type=scope.product_type,
+                            legs=(
+                                OrderIntentLeg(
+                                    instrument_id=name,
+                                    side=OrderSide.SELL,
+                                    quantity=available,
+                                    order_type=OrderType.MARKET,
+                                    time_in_force=TimeInForce.DAY
+                                    if scope.product_type == ProductType.INTRADAY
+                                    else TimeInForce.GTC,
+                                ),
+                            ),
+                            estimated_notional=Decimal(0),
+                            estimated_margin_required=Decimal(0),
+                        )
+                        (exit_order,) = self.submit_intent(intent, registry=registry, as_of_utc=at)
+                        if exit_order.status == OrderStatus.REJECTED:
+                            raise OrderExecutionError("Coordinated exit admission rejected.")
+                        self._fill_fault_hook("after_governed_liquidation_reservation")
+                except Exception:
+                    for order_id, snapshot in snapshots.items():
+                        self._machines[order_id].restore_state(snapshot)
+                    raise
+        except Exception:
+            self._entry_controls_faulted = True
+            status = "cancellation_failed" if cancelling else "replacement_failed"
+        self._liquidation_events.append(
+            self._liquidation_evidence(
+                scope,
+                at,
+                trigger=trigger,
+                status=status,
+                operator_id=operator_id,
+                authority_sha256=authority_sha256,
+            )
+        )
+
+    def _cancel_coordinated_orders(
+        self,
+        orders: tuple[SimulatedOrder, ...],
+        at: datetime,
+        *,
+        trigger: Literal["square_off", "emergency", "session_end", "entry_cleanup"],
+    ) -> bool:
+        failed = False
+        for order in orders:
+            try:
+                self._cancel_order(
+                    order.order_id, at_utc=at, reason=f"GOVERNED_{trigger.upper()}_CANCEL"
+                )
+            except Exception:
+                failed = True
+                self._liquidation_events.append(
+                    self._liquidation_evidence(
+                        self._liquidation_scope(order),
+                        at,
+                        trigger=trigger,
+                        status="cancellation_failed",
+                        order=order,
+                    )
+                )
+        if failed:
+            self._halt_for_liquidation_failure(at, "Governed liquidation cancellation failed.")
+        return not failed
+
+    @_serialized
+    def coordinate_emergency_liquidation(
+        self,
+        *,
+        at: datetime,
+        operator_id: str,
+        detail: str,
+        registry: InstrumentRegistry,
+        scope: tuple[LiquidationScope, ...] | None = None,
+    ) -> LossState:
+        """Authorize synthetic owner-specific exits after the latest processed cutoff."""
+        monitor = self._loss_monitor
+        if (
+            not self.governed_intraday
+            or monitor is None
+            or at.utcoffset() is None
+            or at != self._governed_cutoff
+            or self._intraday_rollover_failed
+            or operator_id not in monitor.limits.operator_ids
+            or not detail.strip()
+        ):
+            raise OrderExecutionError("Emergency reduction requires an authorized current cutoff.")
+        holdings = self._liquidation_inventory()
+        requested = None if scope is None else tuple(sorted(scope, key=self._scope_order))
+        if requested is not None and (
+            not requested
+            or len(set(requested)) != len(requested)
+            or not set(requested).issubset(holdings)
+        ):
+            raise OrderExecutionError(
+                "Emergency scope must identify unique current owner positions."
+            )
+        scope_sha256 = hashlib.sha256(
+            ("all" if requested is None else "".join(map(fingerprint, requested))).encode()
+        ).hexdigest()
+        description = f"Coordinated liquidation {scope_sha256}: {detail}"
+        if len(description) > 256:
+            raise OrderExecutionError("Emergency liquidation detail exceeds journal capacity.")
+        state = monitor.emergency_halt(at=at, operator_id=operator_id, detail=description)
+        pending = tuple(self._machines[oid].order for oid in self._pending_buy_ids())
+        selected = holdings if requested is None else requested
+        self._emergency_scopes.update(selected)
+        if self._cancel_coordinated_orders(pending, at, trigger="emergency"):
+            for row in selected:
+                self._coordinate_liquidation(
+                    row,
+                    trigger="emergency",
+                    at=at,
+                    registry=registry,
+                    operator_id=operator_id,
+                    authority_sha256=fingerprint(state),
+                )
+        return state
+
+    def _residual_intraday(self) -> tuple[LiquidationScope, ...]:
+        return tuple(
+            scope
+            for scope in self._liquidation_inventory()
+            if scope.product_type == ProductType.INTRADAY
+        )
+
+    def _terminal_liquidation_evidence(self, at: datetime) -> tuple[LiquidationEvent, ...]:
+        return tuple(
+            self._liquidation_evidence(
+                scope, at, trigger="replay_end", status="unresolved_exposure"
+            )
+            for scope in self._liquidation_inventory()
+            if (scope.product_type == ProductType.INTRADAY or scope in self._emergency_scopes)
+            and not any(
+                event.scope == scope
+                and event.trigger == "session_end"
+                and event.status == "unresolved_exposure"
+                for event in self._liquidation_events
+            )
+        )
+
+    def _finalize_intraday_session(self, at: datetime) -> None:
+        if self._intraday_session_finalized:
+            return
+        orders = tuple(
+            machine.order
+            for machine in self._machines.values()
+            if machine.order.product_type == ProductType.INTRADAY
+            and machine.order.status not in TERMINAL_ORDER_STATUSES
+        )
+        self._cancel_coordinated_orders(orders, at, trigger="session_end")
+        residual = self._residual_intraday()
+        for scope in residual:
+            self._liquidation_events.append(
+                self._liquidation_evidence(
+                    scope, at, trigger="session_end", status="unresolved_exposure"
+                )
+            )
+        self._intraday_session_finalized = True
+        if residual:
+            self._entry_controls_faulted = True
+            self._halt_for_liquidation_failure(at, "Unresolved governed intraday exposure.")
+
+    def _halt_for_liquidation_failure(self, at: datetime, detail: str) -> None:
+        monitor = self._loss_monitor
+        if monitor is not None and monitor.state().status != LossStatus.EMERGENCY_HALT:
+            monitor.emergency_halt(at=at, detail=detail)
+
+    def _prepare_intraday_batch(self, at: datetime, calendar: ExchangeCalendar) -> bool:
+        """Bind the point-in-time calendar and stop before unsupported residual rollover."""
+        day = at.astimezone(IST).date()
+        previous = self._intraday_session
+        if self._intraday_rollover_failed:
+            return False
+        if previous is not None and previous.trading_date < day:
+            self._finalize_intraday_session(at)
+            if self._residual_intraday():
+                self._intraday_rollover_failed = True
+                return False
+            self._intraday_session_finalized = False
+            self._square_off_attempts.clear()
+        status = calendar.describe_date_as_of(day, known_as_of_utc=at)
+        self._intraday_session = (
+            status.entry
+            if (
+                status.is_verified
+                and status.is_trading_day
+                and status.entry is not None
+                and status.entry.availability_source == "OBSERVED"
+                and status.entry.session is not None
+                and (
+                    self._policy.allow_special_session_execution
+                    or status.entry.session.session_type == SessionType.REGULAR
+                )
+            )
+            else None
+        )
+        if self._intraday_session is None and previous is not None and previous.trading_date == day:
+            self._intraday_session = previous
+            self._finalize_intraday_session(at)
+            return False
+        if not self._intraday_entry_open(at):
+            self._cancel_coordinated_orders(
+                tuple(
+                    self._machines[oid].order
+                    for oid in self._pending_buy_ids()
+                    if self._machines[oid].order.product_type == ProductType.INTRADAY
+                ),
+                at,
+                trigger="square_off",
+            )
+        return True
+
+    def _schedule_intraday_exits(self, at: datetime, registry: InstrumentRegistry) -> None:
+        policy, bounds = self._policy.governed_intraday, self._intraday_bounds()
+        if policy is None or bounds is None:
+            return
+        close = bounds[1]
+        if at >= close:
+            self._finalize_intraday_session(at)
+        elif at >= max(bounds[0], close - timedelta(minutes=policy.square_off_lead_minutes)):
+            if any(
+                self._machines[oid].order.product_type == ProductType.INTRADAY
+                for oid in self._pending_buy_ids()
+            ):
+                return  # Failed entry cancellation keeps existing protection in place.
+            for scope in self._residual_intraday():
+                if scope in self._square_off_attempts:
+                    continue
+                self._square_off_attempts.add(scope)
+                self._coordinate_liquidation(scope, trigger="square_off", at=at, registry=registry)
+                if self._liquidation_events[-1].status != "exit_pending":
+                    self._halt_for_liquidation_failure(at, "Governed square-off handoff failed.")
 
     @_serialized
     def process_observation_batch(
@@ -2229,17 +3016,42 @@ class OhlcExecutionSimulator:
             )
         if self._governed_policy is not None:
             at = batch.decision_time_utc
-            if (
+            if at.utcoffset() is None or (
                 (self._governed_cutoff is not None and at <= self._governed_cutoff)
-                or any(bar.effective_availability_time_utc != at for bar in exec_bars)
+                or (
+                    self.causal_session_handling
+                    and (
+                        batch.earliest_executable_time_utc < at
+                        or any(
+                            bar.effective_availability_time_utc > at
+                            or (
+                                bar.is_complete
+                                and max(bar.bar_close_time_utc, bar.event_time_utc)
+                                > bar.effective_availability_time_utc
+                            )
+                            for bar in batch.observations
+                        )
+                    )
+                )
+                or (
+                    not self.causal_session_handling
+                    and (
+                        not exec_bars
+                        or any(bar.effective_availability_time_utc != at for bar in exec_bars)
+                    )
+                )
                 or len({bar.instrument_id for bar in exec_bars}) != len(exec_bars)
-                or not exec_bars
             ):
                 raise OrderExecutionError(
                     "Governed batches require a fresh common execution cutoff."
                 )
             self._governed_cutoff = at
             observed_intraday_only = True
+
+        if self.governed_intraday and not self._prepare_intraday_batch(
+            batch.decision_time_utc, calendar
+        ):
+            return ()
 
         if self._loss_monitor is not None and self._pending_buy_ids():
             at = batch.decision_time_utc
@@ -2251,6 +3063,10 @@ class OhlcExecutionSimulator:
                     self._cancel_blocked_entry(self._machines[order_id].order, at, reason)
 
         if not exec_bars:
+            if self.governed_intraday:
+                self._schedule_intraday_exits(batch.decision_time_utc, registry)
+            if self.causal_session_handling:
+                self._record_governed_valuation(batch.decision_time_utc, [], calendar, registry)
             return ()
 
         batch_fills: list[FillRecord] = []
@@ -2286,6 +3102,11 @@ class OhlcExecutionSimulator:
         for bar in ordered_bars:
             instrument_id = bar.instrument_id
             bar_ist_date = bar.bar_open_time_utc.astimezone(IST).date()
+            if self.governed_intraday and (
+                self._intraday_session is None
+                or self._intraday_session.trading_date != bar_ist_date
+            ):
+                continue
             if (
                 self._last_processed_ist_date is not None
                 and bar_ist_date < self._last_processed_ist_date
@@ -2322,10 +3143,35 @@ class OhlcExecutionSimulator:
                     )
             self._last_processed_ist_date = bar_ist_date
 
+            processing_at = (
+                batch.decision_time_utc
+                if self.causal_session_handling
+                else bar.effective_availability_time_utc
+            )
             if self._governed_policy is not None and not self.accepts_governed_mark(bar, calendar):
                 continue
+            if self.governed_intraday:
+                current = self._intraday_session
+                bounds = self._intraday_bounds()
+                if (
+                    current is None
+                    or bounds is None
+                    or processing_at > bounds[1]
+                    or not self._is_calendar_minute(bar, current)
+                ):
+                    continue
+            if self.causal_session_handling:
+                session_day = calendar.describe_date_as_of(
+                    bar_ist_date, known_as_of_utc=processing_at
+                ).entry
+                if (
+                    session_day is None
+                    or session_day.session is None
+                    or processing_at > session_day.session.segment_bounds_utc(bar_ist_date)[-1][1]
+                ):
+                    continue  # After-close processing is valuation-only.
             observe = self.protection_audit is not None and self.protection_audit.tracks(
-                instrument_id
+                instrument_id, owner_selective=self.owner_selective
             )
             prior_orders = self.active_orders_snapshot(instrument_id) if observe else ()
             try:
@@ -2336,6 +3182,7 @@ class OhlcExecutionSimulator:
                     registry=registry,
                     observed_intraday_only=observed_intraday_only,
                     matching=matching,
+                    processing_at=processing_at,
                 )
             except Exception:
                 if self._governed_policy is not None:
@@ -2343,28 +3190,50 @@ class OhlcExecutionSimulator:
                 raise
             if observe and self.protection_audit is not None:
                 instrument = registry.find(instrument_id)
-                self.protection_audit.observe(
-                    bar,
-                    prior_orders,
-                    fills_on_bar,
-                    price_evidence=(
-                        bar.is_complete
-                        and instrument is not None
-                        and (
-                            instrument.is_tradable_on(bar_ist_date)
-                            if self._governed_policy is None
-                            else _governed_instrument_tradable(instrument, bar.bar_open_time_utc)
+                for owner in (
+                    self.protection_audit.owners(instrument_id) if self.owner_selective else ("",)
+                ):
+                    self.protection_audit.observe(
+                        bar,
+                        tuple(
+                            order
+                            for order in prior_orders
+                            if not owner or order.strategy_id == owner
+                        ),
+                        [
+                            fill
+                            for fill in fills_on_bar
+                            if not owner or self._machines[fill.order_id].order.strategy_id == owner
+                        ],
+                        strategy_id=owner,
+                        processed_at=processing_at if self.causal_session_handling else None,
+                        share_budget=compute_bar_share_budget(
+                            bar_volume=bar.volume,
+                            is_complete=bar.is_complete,
+                            policy=self._policy.liquidity_policy,
                         )
-                        and self._is_observed_replay_interval(bar, calendar, bar_ist_date)
-                        and bar.volume is not None
-                        and bar.volume > 0
-                        and 0
-                        < bar.low_scaled
-                        <= min(bar.open_scaled, bar.close_scaled)
-                        <= max(bar.open_scaled, bar.close_scaled)
-                        <= bar.high_scaled
-                    ),
-                )
+                        if self.causal_session_handling
+                        else None,
+                        price_evidence=(
+                            bar.is_complete
+                            and instrument is not None
+                            and (
+                                instrument.is_tradable_on(bar_ist_date)
+                                if self._governed_policy is None
+                                else _governed_instrument_tradable(
+                                    instrument, bar.bar_open_time_utc
+                                )
+                            )
+                            and self._is_observed_replay_interval(bar, calendar, bar_ist_date)
+                            and bar.volume is not None
+                            and bar.volume > 0
+                            and 0
+                            < bar.low_scaled
+                            <= min(bar.open_scaled, bar.close_scaled)
+                            <= max(bar.open_scaled, bar.close_scaled)
+                            <= bar.high_scaled
+                        ),
+                    )
             if matching is not None and fills_on_bar and self._accountant is not None:
                 matching = _MatchingEvidence(
                     matching.initial_state,
@@ -2372,10 +3241,14 @@ class OhlcExecutionSimulator:
                     matching.marks,
                 )
             batch_fills.extend(fills_on_bar)
-            if self._protection_failures:
-                self._recover_unprotected_exposure(bar, registry)
+            for (name, _), failure in self._protection_failures.items():
+                if name == instrument_id:
+                    self._recover_unprotected_exposure(bar, registry, processing_at, failure)
 
-        if is_session_close and exec_bars:
+        if self.governed_intraday:
+            self._schedule_intraday_exits(batch.decision_time_utc, registry)
+
+        if is_session_close and exec_bars and not self.governed_intraday:
             close_utc = max(obs.bar_close_time_utc for obs in exec_bars)
             self.expire_day_orders(
                 session_close_utc=close_utc,
@@ -2398,8 +3271,10 @@ class OhlcExecutionSimulator:
         bar: CandleObservation,
         calendar: ExchangeCalendar,
         registry: InstrumentRegistry | None = None,
+        *,
+        closing_grace: int = 0,
     ) -> bool:
-        """Use the same verified raw interval for signal and accounting marks."""
+        """Verify a raw observed bar against the session and observation age."""
         if registry is not None:
             instrument = registry.find(bar.instrument_id)
             if instrument is None or not _governed_instrument_tradable(
@@ -2415,7 +3290,7 @@ class OhlcExecutionSimulator:
             and bar.timeframe == self._policy.execution_timeframe
             and bar.adjustment_status == AdjustmentStatus.RAW
             and bar.is_complete
-            and self._is_observed_replay_interval(bar, calendar, day)
+            and self._is_observed_replay_interval(bar, calendar, day, closing_grace=closing_grace)
             and 0
             < bar.low_scaled
             <= min(bar.open_scaled, bar.close_scaled)
@@ -2423,15 +3298,155 @@ class OhlcExecutionSimulator:
             <= bar.high_scaled
         )
 
+    def accepts_governed_valuation_mark(
+        self,
+        bar: CandleObservation,
+        calendar: ExchangeCalendar,
+        registry: InstrumentRegistry,
+        *,
+        at: datetime,
+    ) -> bool:
+        """Use the bound loss policy to admit closing evidence without enabling matching."""
+        if not bar.event_time_utc <= bar.effective_availability_time_utc <= at:
+            return False
+        if not self.causal_session_handling:
+            return self.accepts_governed_mark(bar, calendar, registry)
+        monitor = self._loss_monitor
+        day = at.astimezone(IST).date()
+        if monitor is None or bar.bar_close_time_utc.astimezone(IST).date() != day:
+            return False
+        age = monitor.limits.max_valuation_age_seconds
+        if at - bar.bar_close_time_utc > timedelta(seconds=age):
+            return False
+        entry = calendar.describe_date_as_of(day, known_as_of_utc=at).entry
+        if entry is None or entry.session is None or entry.availability_source != "OBSERVED":
+            return False
+        _, close = entry.session.bounds_utc(day)
+        if at < close:
+            return self.accepts_governed_mark(bar, calendar, registry)
+        grace = min(monitor.limits.closing_grace_seconds or 0, age)
+        if (
+            at - close > timedelta(seconds=grace)
+            or not bar.bar_close_time_utc == bar.event_time_utc == close
+        ):
+            return False
+        final = ExchangeCalendar.from_entries((entry,)).expected_buckets(
+            day, self._policy.execution_timeframe
+        )[-1]
+        return bar.bar_open_time_utc == final.bar_open_utc and self.accepts_governed_mark(
+            bar, calendar, registry, closing_grace=grace
+        )
+
     @_serialized
     def finish_governed_entries(self, *, at: datetime) -> None:
         if self._governed_policy is None:
             raise OrderExecutionError("This simulator has no governed replay.")
-        if self._protection_failures:
+        if self.governed_intraday:
+            self._cancel_coordinated_orders(
+                tuple(self._machines[oid].order for oid in self._pending_buy_ids()),
+                at,
+                trigger="entry_cleanup",
+            )
+        elif self._protection_failures:
             self._cancel_protection_failure_buys(at)
         else:
             for order_id in self._pending_buy_ids():
                 self.cancel_order(order_id, at_utc=at, reason="GOVERNED_REPLAY_ENDED")
+
+    def _causal_valuation_inputs(
+        self,
+        at: datetime,
+        bars: list[CandleObservation],
+        calendar: ExchangeCalendar,
+        registry: InstrumentRegistry,
+        pending: ClosingValuation | None,
+    ) -> tuple[PortfolioEquitySnapshot | None, ClosingValuation | None]:
+        accountant, monitor = self._accountant, self._loss_monitor
+        if accountant is None or monitor is None:
+            raise OrderExecutionError("Causal valuation requires accounting and a loss journal.")
+        grace = monitor.limits.closing_grace_seconds
+        if grace is None:
+            raise OrderExecutionError("Causal valuation requires an explicit closing grace.")
+        day = at.astimezone(IST).date()
+        entry = calendar.describe_date_as_of(day, known_as_of_utc=at).entry
+        if entry is None or entry.session is None or entry.availability_source != "OBSERVED":
+            return None, None
+        _, close = entry.session.bounds_utc(day)
+        held = {position.instrument_id for position in accountant.position_ledger.open_positions()}
+        if at < close:
+            for bar in bars:
+                name = bar.instrument_id
+                if bar.bar_close_time_utc > self._mark_ends.get(
+                    name, datetime.min.replace(tzinfo=UTC)
+                ) and self.accepts_governed_valuation_mark(bar, calendar, registry, at=at):
+                    accountant.update_market_quotes(
+                        (
+                            MarketValuationQuote(
+                                instrument_id=name,
+                                price=bar.close_decimal(),
+                                observed_at_utc=bar.effective_availability_time_utc,
+                            ),
+                        )
+                    )
+                    self._mark_ends[name] = bar.bar_close_time_utc
+            if any(
+                name not in self._mark_ends
+                or at - self._mark_ends[name]
+                > timedelta(seconds=monitor.limits.max_valuation_age_seconds)
+                for name in held
+            ):
+                return None, None
+            return self._loss_valuation(at), None
+
+        if at - close > timedelta(seconds=min(grace, monitor.limits.max_valuation_age_seconds)):
+            return None, None
+        calendar_digest = fingerprint(entry)
+        if pending is not None and pending.session_date != day:
+            pending = None
+        if pending is not None and pending.calendar_sha256 != calendar_digest:
+            return None, None
+        closing_marks = (
+            {} if pending is None else {mark.instrument_id: mark for mark in pending.marks}
+        )
+        conflicts = set() if pending is None else set(pending.conflicts)
+        close_seen = False
+        for bar in bars:
+            if not self.accepts_governed_valuation_mark(bar, calendar, registry, at=at):
+                continue
+            close_seen = True
+            name = bar.instrument_id
+            if name not in held:
+                continue
+            mark = ClosingMark(
+                instrument_id=name,
+                price=bar.close_decimal(),
+                available_at_utc=bar.effective_availability_time_utc,
+            )
+            previous = closing_marks.setdefault(name, mark)
+            if previous.price != mark.price:
+                conflicts.add(name)
+        if not held and not close_seen:
+            return None, None
+        marks = tuple(closing_marks[name] for name in sorted(held & closing_marks.keys()))
+        evidence = ClosingValuation(
+            session_date=day,
+            economic_at_utc=close,
+            calendar_sha256=calendar_digest,
+            marks=marks,
+            conflicts=tuple(sorted(conflicts)),
+        )
+        if held - closing_marks.keys() or conflicts:
+            return None, evidence
+        accountant.update_market_quotes(
+            MarketValuationQuote(
+                instrument_id=mark.instrument_id,
+                price=mark.price,
+                observed_at_utc=mark.available_at_utc,
+            )
+            for mark in marks
+        )
+        self._mark_ends.update(dict.fromkeys(held, close))
+        return self._loss_valuation(at), evidence
 
     def _record_governed_valuation(
         self,
@@ -2449,33 +3464,54 @@ class OhlcExecutionSimulator:
             if self.accepts_governed_mark(bar, calendar, registry)
         }
         try:
-            self._accountant.update_market_quotes(
-                MarketValuationQuote(
-                    instrument_id=name,
-                    price=bar.close_decimal(),
-                    observed_at_utc=at,
+            closing_receipt = None
+            if self.causal_session_handling:
+                old = self._loss_monitor.state()
+                if old.last_good.session_date == day and old.last_good.closing is not None:
+                    return  # A finalized close is immutable, including against later corrections.
+                snapshot, closing_receipt = self._causal_valuation_inputs(
+                    at, bars, calendar, registry, old.pending_close
                 )
-                for name, bar in eligible.items()
-            )
-            entry = calendar.describe_date_as_of(day, known_as_of_utc=at).entry
-            closing = (
-                entry is not None
-                and entry.session is not None
-                and (entry.session.bounds_utc(day)[1] == at)
-            )
-            complete_close = all(
-                position.instrument_id in eligible
-                and eligible[position.instrument_id].bar_close_time_utc == at
-                for position in self._accountant.position_ledger.open_positions()
-            )
-            snapshot = None if closing and not complete_close else self._loss_valuation(at)
+            else:
+                self._accountant.update_market_quotes(
+                    MarketValuationQuote(
+                        instrument_id=name,
+                        price=bar.close_decimal(),
+                        observed_at_utc=at,
+                    )
+                    for name, bar in eligible.items()
+                )
+                entry = calendar.describe_date_as_of(day, known_as_of_utc=at).entry
+                closing = (
+                    entry is not None
+                    and entry.session is not None
+                    and (entry.session.bounds_utc(day)[1] == at)
+                )
+                complete_close = all(
+                    position.instrument_id in eligible
+                    and eligible[position.instrument_id].bar_close_time_utc == at
+                    for position in self._accountant.position_ledger.open_positions()
+                )
+                snapshot = None if closing and not complete_close else self._loss_valuation(at)
             for failure in self._protection_failures.values():
                 if failure.halt_state_sha256 is None and not failure.halt_retry_attempted:
                     failure.halt_retry_attempted = True
                     self._persist_protection_halt(failure, at)
-            state = self._loss_monitor.observe(snapshot, at=at, calendar=calendar)
+            state = self._loss_monitor.observe(
+                snapshot,
+                at=at,
+                calendar=calendar,
+                closing=closing_receipt if snapshot is not None else None,
+                pending_close=closing_receipt if snapshot is None else None,
+            )
             if self._protection_failures:
                 self._cancel_protection_failure_buys(at)
+            elif self.governed_intraday:
+                self._cancel_coordinated_orders(
+                    tuple(self._machines[oid].order for oid in self._pending_buy_ids()),
+                    at,
+                    trigger="emergency" if state.admission.blocks_entries else "entry_cleanup",
+                )
             elif state.admission.blocks_entries:
                 self.cancel_loss_halt_buys(at=at)
             else:
@@ -2537,9 +3573,31 @@ class OhlcExecutionSimulator:
             profile = ExecutionProfile.FULLY_GOVERNED
         elif self._loss_monitor is not None or self._used_pretrade_checks:
             profile = ExecutionProfile.PARTIAL_RISK
+        terminal_at = observed_through_utc or self._governed_cutoff
         return ExecutionReport(
-            schema_version="1.2.0" if self._protection_failures else "1.1.0",
+            schema_version=(
+                "1.6.0"
+                if self._record_entry_revalidation
+                else "1.5.0"
+                if self.governed_intraday
+                else "1.4.0"
+                if self.owner_selective
+                else "1.3.0"
+                if self.causal_session_handling
+                else "1.2.0"
+                if self._protection_failures
+                else "1.1.0"
+            ),
             execution_profile=profile,
+            entry_revalidation=tuple(self._entry_revalidation),
+            owner_selective_lots=self.owner_selective,
+            governed_intraday=self.governed_intraday,
+            liquidation_events=tuple(self._liquidation_events)
+            + (
+                self._terminal_liquidation_evidence(terminal_at)
+                if terminal_at is not None and self.governed_intraday
+                else ()
+            ),
             protection_failures=self._protection_failure_evidence(observed_through_utc),
             entry_controls_faulted=self._entry_controls_faulted,
             final_orders=final_orders,
@@ -2574,8 +3632,24 @@ class OhlcExecutionSimulator:
                 self._active_order_ids_by_inst.pop(instrument_id, None)
         return sorted(machines, key=lambda m: self._submission_seq[m.order.order_id])
 
+    @staticmethod
+    def _is_calendar_minute(bar: CandleObservation, entry: TradingDayEntry) -> bool:
+        minute = timedelta(minutes=1)
+        opened = bar.bar_open_time_utc
+        return entry.session is not None and any(
+            start <= opened < bar.bar_close_time_utc <= end
+            and (opened - start) % minute == timedelta(0)
+            and bar.bar_close_time_utc == min(opened + minute, end)
+            for start, end in entry.session.segment_bounds_utc(entry.trading_date)
+        )
+
     def _is_observed_replay_interval(
-        self, bar: CandleObservation, calendar: ExchangeCalendar, bar_date: date
+        self,
+        bar: CandleObservation,
+        calendar: ExchangeCalendar,
+        bar_date: date,
+        *,
+        closing_grace: int = 0,
     ) -> bool:
         visible = calendar.describe_date_as_of(
             bar_date, known_as_of_utc=bar.effective_availability_time_utc
@@ -2591,14 +3665,18 @@ class OhlcExecutionSimulator:
             or bar.adjustment_status != AdjustmentStatus.RAW
             or not bar.bar_close_time_utc
             <= bar.effective_availability_time_utc
-            <= entry.session.bounds_utc(bar_date)[1]
+            <= entry.session.bounds_utc(bar_date)[1] + timedelta(seconds=closing_grace)
             or (
                 entry.session.session_type != SessionType.REGULAR
                 and not self._policy.allow_special_session_execution
             )
-            or not any(
-                start <= bar.bar_open_time_utc < bar.bar_close_time_utc <= end
-                for start, end in entry.session.segment_bounds_utc(bar_date)
+            or (
+                not self._is_calendar_minute(bar, entry)
+                if self.governed_intraday
+                else not any(
+                    start <= bar.bar_open_time_utc < bar.bar_close_time_utc <= end
+                    for start, end in entry.session.segment_bounds_utc(bar_date)
+                )
             )
         )
 
@@ -2673,13 +3751,20 @@ class OhlcExecutionSimulator:
         registry: InstrumentRegistry,
         observed_intraday_only: bool,
         matching: _MatchingEvidence | None = None,
+        processing_at: datetime | None = None,
     ) -> list[FillRecord]:
+        recognized_cutoff = processing_at or bar.effective_availability_time_utc
         active = self._active_orders_for(instrument_id)
         if not active:
             return []
 
         eligible: list[OrderStateMachine] = []
         for machine in active:
+            if machine.order.product_type == ProductType.INTRADAY and (
+                machine.order.created_at_utc.astimezone(IST).date()
+                != bar.bar_open_time_utc.astimezone(IST).date()
+            ):
+                continue
             if bar.bar_open_time_utc < machine.order.earliest_executable_time_utc:
                 self._skipped_pre_eligibility_bars += 1
             else:
@@ -2699,8 +3784,8 @@ class OhlcExecutionSimulator:
 
         candidates: dict[str, _FillCandidate] = {}
         deferred_stop_limit_ids: set[str] = set()
-        failure = self._protection_failures.get(instrument_id)
         for machine in eligible:
+            failure = self._protection_failures.get((instrument_id, machine.order.strategy_id))
             is_recovery = (
                 failure is not None and failure.recovery_order_id == machine.order.order_id
             )
@@ -2718,9 +3803,7 @@ class OhlcExecutionSimulator:
                     or specification.tick_size != machine.order.tick_size
                 ):
                     if is_recovery and failure is not None:
-                        self._abort_recovery_fill(
-                            failure, machine.order, bar.effective_availability_time_utc
-                        )
+                        self._abort_recovery_fill(failure, machine.order, recognized_cutoff)
                         continue
                     raise OrderExecutionError("Delivery carry order crossed a lot/tick revision.")
             cand, deferred = self._inspect_order_on_bar(
@@ -2752,6 +3835,7 @@ class OhlcExecutionSimulator:
                 self._protection_failures and order.side == OrderSide.BUY
             ):
                 continue
+            failure = self._protection_failures.get((instrument_id, order.strategy_id))
             recovery = (
                 failure
                 if failure is not None and failure.recovery_order_id == order.order_id
@@ -2763,13 +3847,13 @@ class OhlcExecutionSimulator:
             if (
                 self._governed_policy is not None
                 and order.side == OrderSide.SELL
-                and self._governed_owner(instrument_id) != (True, order.strategy_id)
+                and not self._owner_backed_order(instrument_id, order.strategy_id)
             ):
                 continue
 
             if self._accountant is not None and (
                 cand.fill_time_utc.astimezone(IST).date()
-                != bar.effective_availability_time_utc.astimezone(IST).date()
+                != recognized_cutoff.astimezone(IST).date()
             ):
                 raise OrderExecutionError(
                     "Cross-date fill recognition requires historical fee and settlement handling."
@@ -2783,9 +3867,7 @@ class OhlcExecutionSimulator:
                     continue
                 loss_denial = self._loss_entry_denial(bar.bar_open_time_utc, exact=False)
                 if loss_denial is not None:
-                    self._cancel_blocked_entry(
-                        order, bar.effective_availability_time_utc, loss_denial
-                    )
+                    self._cancel_blocked_entry(order, recognized_cutoff, loss_denial)
                     continue
 
             governed_entry = self._governed_entries.get(order.order_id)
@@ -2799,11 +3881,26 @@ class OhlcExecutionSimulator:
                     matching,
                     calendar,
                     registry,
+                    recognized_cutoff,
                 )
-                if authorized_qty == 0:
-                    self.cancel_order(
-                        order.order_id, at_utc=bar.effective_availability_time_utc, reason=denial
+                if self._record_entry_revalidation:
+                    self._entry_revalidation.append(
+                        EntryRevalidationEvidence(
+                            order_id=order.order_id,
+                            recognized_at_utc=recognized_cutoff,
+                            modeled_at_utc=cand.fill_time_utc,
+                            prior_remaining_quantity=order.remaining_quantity,
+                            permitted_quantity=authorized_qty,
+                            reason=denial
+                            or (
+                                "GOVERNED_REVALIDATION_REDUCED"
+                                if authorized_qty < order.remaining_quantity
+                                else "GOVERNED_REVALIDATION_APPROVED"
+                            ),
+                        )
                     )
+                if authorized_qty == 0:
+                    self.cancel_order(order.order_id, at_utc=recognized_cutoff, reason=denial)
                     continue
             if not observed_intraday_only and order.strategy_id == "__system_intraday_square_off__":
                 session_day = bar.bar_open_time_utc.astimezone(IST).date()
@@ -2811,7 +3908,7 @@ class OhlcExecutionSimulator:
                 if entry is None or entry.session is None:
                     continue
                 _, session_close = entry.session.bounds_utc(session_day)
-                if bar.effective_availability_time_utc > session_close:
+                if recognized_cutoff > session_close:
                     continue
 
             if (
@@ -2826,7 +3923,7 @@ class OhlcExecutionSimulator:
             ):
                 machine.activate_stop(
                     at_utc=cand.activated_stop_at_utc,
-                    visible_at_utc=bar.effective_availability_time_utc,
+                    visible_at_utc=recognized_cutoff,
                     detail=cand.note,
                 )
                 self._stop_activations += 1
@@ -2842,7 +3939,7 @@ class OhlcExecutionSimulator:
                             self.cancel_order(
                                 other.order_id,
                                 at_utc=cand.activated_stop_at_utc,
-                                visible_at_utc=bar.effective_availability_time_utc,
+                                visible_at_utc=recognized_cutoff,
                                 reason="MANAGED_STOP_TRIGGERED",
                             )
                             self._coordinated_exit_cancellations += 1
@@ -2909,7 +4006,7 @@ class OhlcExecutionSimulator:
             ):
                 self.cancel_order(
                     order.order_id,
-                    at_utc=bar.effective_availability_time_utc,
+                    at_utc=recognized_cutoff,
                     reason="GOVERNED_ENTRY_PRICE_OUTSIDE_APPROVAL",
                 )
                 continue
@@ -2950,7 +4047,7 @@ class OhlcExecutionSimulator:
                 bar_open_time_utc=bar.bar_open_time_utc,
                 fill_time_utc=cand.fill_time_utc,
             )
-            recognized_at = max(bar.effective_availability_time_utc, cand.fill_time_utc)
+            recognized_at = max(recognized_cutoff, cand.fill_time_utc)
             visible_at = max(cand.visible_at_utc, recognized_at)
             is_partial = alloc.allocated_quantity < order.remaining_quantity
             fill = FillRecord(
@@ -3011,6 +4108,7 @@ class OhlcExecutionSimulator:
                         remaining_group_sell_qty=rem_group_sell,
                         raise_on_failure=False,
                         reservation_only=governed_entry is not None,
+                        strategy_id=order.strategy_id if self.owner_selective else None,
                         _fault_injection_hook=self._fill_fault_hook,
                     )
                     if not outcome.accepted:
@@ -3068,6 +4166,20 @@ class OhlcExecutionSimulator:
                 self._install_governed_protection(fill, governed_entry, registry)
                 if machine.order.status == OrderStatus.FILLED:
                     self._governed_entries.pop(order.order_id, None)
+                elif (
+                    self.owner_selective
+                    and machine.order.status not in TERMINAL_ORDER_STATUSES
+                    and not self._protection_failures
+                ):
+                    self.cancel_order(
+                        order.order_id,
+                        at_utc=recognized_at,
+                        reason="IOC_UNFILLED_REMAINDER_CANCELLED",
+                    )
+            if self.owner_selective and matching is not None and self._accountant is not None:
+                matching = _MatchingEvidence(
+                    matching.initial_state, self._accountant.entry_risk_state(), matching.marks
+                )
             if machine.order.status == OrderStatus.FILLED:
                 self._pretrade_buy_plans.pop(order.order_id, None)
             if self._accountant is None:
@@ -3096,11 +4208,11 @@ class OhlcExecutionSimulator:
                     ):
                         cancelled = active_m.cancel(
                             at_utc=bar.bar_close_time_utc,
-                            visible_at_utc=bar.effective_availability_time_utc,
+                            visible_at_utc=recognized_cutoff,
                             reason="POSITION_LIQUIDATED_INVENTORY_EXHAUSTED",
                         )
                         self._release_accountant_reservations_on_terminal(
-                            order=cancelled, at_utc=bar.effective_availability_time_utc
+                            order=cancelled, at_utc=recognized_cutoff
                         )
                         self._coordinated_exit_cancellations += 1
 
@@ -3124,7 +4236,7 @@ class OhlcExecutionSimulator:
                 self.cancel_order(
                     order.order_id,
                     at_utc=bar.bar_close_time_utc,
-                    visible_at_utc=bar.effective_availability_time_utc,
+                    visible_at_utc=recognized_cutoff,
                     reason=reason,
                 )
 

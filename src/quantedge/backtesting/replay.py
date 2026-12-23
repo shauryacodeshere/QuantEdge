@@ -20,6 +20,7 @@ from quantedge.backtesting.contracts import (
     validate_authoritative_execution_policy,
 )
 from quantedge.backtesting.exceptions import (
+    BacktestConfigError,
     BacktestDataError,
     BacktestGovernanceError,
     BacktestLookaheadError,
@@ -36,6 +37,10 @@ from quantedge.market_data import (
     InstrumentRegistry,
     SessionType,
     Timeframe,
+)
+from quantedge.market_data.strategy_metadata import (
+    StrategyInstrumentMetadata,
+    project_strategy_instrument,
 )
 from quantedge.storage import (
     DatasetHealthState,
@@ -72,10 +77,15 @@ class TimeBoundedStrategyContext:
         tracked_instruments: tuple[str, ...],
         max_history_window: int | None,
         registry: InstrumentRegistry | None = None,
+        point_in_time_metadata: bool = True,
     ) -> None:
         self._strategy_id = strategy_id
         self._tracked_instruments = tracked_instruments
         self._max_history_window = max_history_window
+        if not point_in_time_metadata:
+            raise BacktestConfigError(
+                "Historical strategy metadata requires point-in-time projection."
+            )
         self._instrument_map: dict[str, Instrument] = (
             {inst.instrument_id: inst for inst in registry.list_instruments()}
             if registry is not None
@@ -215,8 +225,59 @@ class TimeBoundedStrategyContext:
             )
         return latest
 
-    def get_instrument_metadata(self, instrument_id: str) -> Instrument | None:
-        return self._instrument_map.get(instrument_id)
+    def get_instrument_metadata(self, instrument_id: str) -> StrategyInstrumentMetadata | None:
+        if instrument_id not in self._tracked_instruments:
+            return None
+        instrument = self._instrument_map.get(instrument_id)
+        return (
+            None
+            if instrument is None
+            else project_strategy_instrument(instrument, self.current_time_utc)
+        )
+
+
+def strategy_configuration_registry(
+    registry: InstrumentRegistry | None, *, instruments: tuple[str, ...], at: datetime
+) -> InstrumentRegistry | None:
+    """Limit configuration callbacks to visible opening specifications and stable identity."""
+    if registry is None:
+        return None
+    projected = []
+    for name in instruments:
+        instrument = registry.find(name)
+        if instrument is None:
+            continue
+        view = project_strategy_instrument(instrument, at)
+        if view is None:
+            continue
+        identity = instrument.model_dump(
+            include={
+                "schema_version",
+                "instrument_id",
+                "instrument_type",
+                "exchange",
+                "segment",
+                "currency",
+                "underlying_id",
+                "expiry_date",
+                "strike_price",
+                "option_type",
+                "exercise_style",
+                "settlement_type",
+            }
+        )
+        projected.append(
+            Instrument.model_validate(
+                identity
+                | {
+                    "symbol": view.symbol,
+                    "listing_date": view.listing_date,
+                    "delisting_date": view.delisting_date,
+                    "specifications": view.specifications,
+                }
+            )
+        )
+    return InstrumentRegistry.from_instruments(projected)
 
 
 @dataclass(slots=True)

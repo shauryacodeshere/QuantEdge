@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -90,6 +90,31 @@ class InstrumentLifecycleEventType(StrEnum):
     RESUMPTION = "RESUMPTION"
     DELISTING = "DELISTING"
     MERGER_SUCCESSOR = "MERGER_SUCCESSOR"
+
+
+def _lifecycle_trading_status(
+    day: date,
+    *,
+    listing_date: date | None,
+    delisting_date: date | None,
+    events: Iterable[tuple[InstrumentLifecycleEventType, date | None]],
+) -> InstrumentTradingStatus:
+    if listing_date is not None and day < listing_date:
+        return InstrumentTradingStatus.PRE_LISTING
+    status = InstrumentTradingStatus.ACTIVE
+    for event_type, end_date in events:
+        if event_type == InstrumentLifecycleEventType.DELISTING:
+            return InstrumentTradingStatus.DELISTED
+        if event_type == InstrumentLifecycleEventType.MERGER_SUCCESSOR:
+            return InstrumentTradingStatus.MERGED_TERMINATED
+        if event_type == InstrumentLifecycleEventType.TEMPORARY_SUSPENSION:
+            if end_date is None or day <= end_date:
+                status = InstrumentTradingStatus.TEMPORARILY_SUSPENDED
+        elif event_type == InstrumentLifecycleEventType.RESUMPTION:
+            status = InstrumentTradingStatus.ACTIVE
+    if delisting_date is not None and day > delisting_date:
+        return InstrumentTradingStatus.DELISTED
+    return status
 
 
 class InstrumentLifecycleEvent(BaseModel):
@@ -422,24 +447,12 @@ class Instrument(BaseModel):
         else:
             applicable_events = [ev for ev in self.lifecycle_events if ev.effective_date <= as_of]
 
-        if self.listing_date is not None and as_of < self.listing_date:
-            return InstrumentTradingStatus.PRE_LISTING
-
-        status = InstrumentTradingStatus.ACTIVE
-        for ev in applicable_events:
-            if ev.event_type == InstrumentLifecycleEventType.DELISTING:
-                return InstrumentTradingStatus.DELISTED
-            if ev.event_type == InstrumentLifecycleEventType.MERGER_SUCCESSOR:
-                return InstrumentTradingStatus.MERGED_TERMINATED
-            if ev.event_type == InstrumentLifecycleEventType.TEMPORARY_SUSPENSION:
-                if ev.end_date is None or as_of <= ev.end_date:
-                    status = InstrumentTradingStatus.TEMPORARILY_SUSPENDED
-            elif ev.event_type == InstrumentLifecycleEventType.RESUMPTION:
-                status = InstrumentTradingStatus.ACTIVE
-
-        if self.delisting_date is not None and as_of > self.delisting_date:
-            return InstrumentTradingStatus.DELISTED
-        return status
+        return _lifecycle_trading_status(
+            as_of,
+            listing_date=self.listing_date,
+            delisting_date=self.delisting_date,
+            events=((ev.event_type, ev.end_date) for ev in applicable_events),
+        )
 
     def is_active_on(self, as_of: date, *, known_as_of_utc: datetime | None = None) -> bool:
         """Return True if instrument is listed and not permanently delisted/merged on `as_of`."""

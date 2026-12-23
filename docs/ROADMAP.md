@@ -98,3 +98,42 @@ Phase 1C.5D shifts immediate work to [real-data acquisition readiness](PROVIDER_
 Provider-independent risk infrastructure can advance while provider responses are pending. Prioritize actual acquisition and validation once authorized samples and adequate permissions arrive. Defer unnecessary synthetic strategy and ML expansion. Provider selection and procurement remain open.
 
 Phases 5A.1 and 5A.2 establish independent pre-trade checks, sizing and aggregate exposure limits on an opt-in backtest admission path. Mandatory coverage of all order paths, concurrent admission and revalidation after fills or state changes remain pending.
+
+### Provider readiness after Phase 1C.5E
+
+- **1C.5E complete.** Reproduced the Global Datafeeds spot-index samples locally. Formal licensing, equity samples and pricing, and verified historical reference records remain open. Provider selection and the pilot remain pending. [Evidence and comparison](PROVIDER_READINESS.md)
+- **1C.5F.1 feasibility and evidence design complete.** Forward and inverse models, rounding ambiguity, evidence requirements and pilot gates are documented. [FYERS reconstruction feasibility](FYERS_RECONSTRUCTION_FEASIBILITY.md)
+- **1C.5F.2 empirical validation pending.** Require scoped written permissions, independently licensed raw equity controls, verified point-in-time corporate actions and historical calendars and tick schedules before the bounded pilot. Require distinct daily and minute verification. Execution use remains gated.
+
+### Phase 5D.2A scoped governance
+
+F6 is fixed in the opt-in local governed path. F9 is partially addressed, with minute-bar uncertainty remaining. F8 remains open. Phase 5D.2B retains owner-selective lot accounting as a separate task. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.2B scoped governance
+
+F4 is fixed for opt-in local causal governed delivery with explicit owner-selective FIFO. Same-owner scale-ins remain gated. F8 and minute-bar F9 limitations stay open. Cross-owner emergency liquidation requires separate Phase 5D.2C coordination and reconciliation. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### Phase 5D.2C scoped governance
+
+Local synthetic governed intraday research supports owner-specific square-off, scoped emergency reduction and explicit residual exposure reporting with rollover blocked. Phase 5D.2D remains separate. F8 retains the durable recovery and broker integration requirements. F9 retains minute-bar uncertainty. Real-data licensing, reference evidence and authoritative execution remain prerequisites for any broader evaluation.
+
+### Phase 5D.2D scoped warehouse integration
+
+The synthetic warehouse runner exercises verified governed delivery and intraday research, explicit emergency inputs, independent risk admission and matching-time revalidation. The Phase 5D.3 audit should review this boundary and terminal failure interpretation. Governed managed strategy, experiment and walk-forward integration, authoritative data and execution authorization, durable recovery and broker reconciliation remain separate. F8 remains open and minute-bar F9 limitations remain partial.
+
+### Phase 5D.4 audit remediation
+
+The synthetic research path now separates logical and physical identity, shares the governed close evidence policy and exposes point-in-time strategy metadata. The targeted independent re-audit covers M1–M3 for the v0.9.0 synthetic scope. L1 and L2 retain their documented behavior. F8 remains open and F9 remains partial. Existing operational gates remain in force.
+
+### Phase 1C.5G local Global Datafeeds sample foundation
+
+Use the local adapter to assess eligible sample evidence and separate declared-unadjusted and adjusted candidate streams. Formal data rights, exchange authenticity, original observation availability, verified reference and action data, and authoritative warehouse publication remain separate prerequisites. Corporate-action adjustment and acquisition require their own review. [Provider evidence and commands](PROVIDER_READINESS.md)
+
+
+### v0.9.0 verified synthetic research and governed execution
+
+Phase 5D.5 verified the governed warehouse and owner-selective intraday and delivery paths within the synthetic scope. The released engineering scope includes local Global Datafeeds sample ingestion, point-in-time split and bonus research views, and independent historical OHLCV reconciliation. Daily agreement leaves minute-level accuracy unevaluated. [Progress and verification](PROGRESS.md)
+
+Prioritize licensed independent raw equity data, provider-specific archival and processing permissions, and point-in-time exchange calendars, instrument lifecycles, corporate actions and historical constituents. Upstox and NSE responses remain pending. FYERS adjusted history and broker-use restrictions remain in force. Global Datafeeds sample inspection provides evidence for provider evaluation. Formal licensing, equity authenticity, historical timing and reference coverage remain open. Real ingestion, archival, authoritative execution, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md)
+
+F8 leaves durable execution recovery and broker reconciliation open. F9 retains protection latency, intrabar sequencing and uncertain liquidity. Managed strategy, experiment and walk-forward adoption of the governed warehouse path remain separate. [Execution matrix](RISK_EXECUTION_MATRIX.md)

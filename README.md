@@ -4,12 +4,12 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.8.0 — Verified Synthetic Risk and Governed Delivery Research.** The CLI reports `phase-5d1-verified-synthetic-risk-governance`. The Phase 5D.1E independent audit gave a conditional go for synthetic research, with 453 offline tests and four independently reproduced governed benchmarks. Authoritative real-data execution, real ingestion and archival, paper trading, and live trading remain blocked.
+**v0.9.0 — Verified Synthetic Research and Governed Execution.** The CLI reports `phase-5d5-verified-synthetic-research-governed-execution`. The approved Phase 5D.5 verification covered 603 offline tests, historical benchmark compatibility, and the M1–M3 integrity findings.
 
-- Independent pretrade evaluation covers position sizing, portfolio exposure, sector and correlation concentration, and strategy capital and risk allocation.
-- Persistent portfolio loss controls support governed synthetic delivery execution, with reservation-aware revalidation of simultaneous orders.
-- The governed simulator restricts each instrument to one verified owner and preserves committed fills when protective orders fail. Conservative recovery uses inventory-backed exits.
-- Named benchmarks distinguish protection eligibility, the first observed opportunity and actual fills. Open integration and timing issues are tracked in the [execution matrix](docs/RISK_EXECUTION_MATRIX.md) and [benchmark evidence](docs/GOVERNED_EXECUTION_BENCHMARK.md).
+- Sealed synthetic warehouse replay supports governed delivery and intraday execution with independent risk admission, reservation-aware revalidation, owner-selective accounting and scoped emergency exits.
+- The audit verified separate logical and physical warehouse identities, causal delayed closing valuation, and decision-scoped lifecycle metadata.
+- Local Global Datafeeds CSV and ZIP inspection, independent point-in-time split and bonus research adjustments, and cross-source OHLCV reconciliation preserve their separate price, volume and provenance contracts.
+- F8 leaves durable order, reservation and inventory recovery and broker reconciliation open. F9 retains protection activation latency, minute-bar sequencing and liquidity uncertainty. [Execution matrix](docs/RISK_EXECUTION_MATRIX.md) · [Audit benchmark](docs/GOVERNED_WAREHOUSE_BENCHMARK_5D4.md)
 
 The v0.7.0 research and ML capabilities are also included.
 
@@ -19,7 +19,7 @@ The v0.7.0 research and ML capabilities are also included.
 - Training fits preprocessing on eligible training rows and selects models on validation before test evaluation.
 - The research-only model registry preserves provenance and supports bounded feature-only inference. Pickle loading is restricted to explicitly trusted local research artifacts.
 
-All quantitative research and ML verification for this checkpoint used synthetic data. Real-market predictive performance and profitability are unverified. Authoritative research, real ingestion and archival, paper trading and live execution remain gated. FYERS prohibits paper and virtual trading, including private real-time forward-testing, and use of its data to facilitate trading through another broker. Upstox and NSE enquiries remain pending.
+All quantitative research and ML verification for this checkpoint used synthetic data. Real-market predictive performance and profitability are unverified. Authoritative research, real ingestion and archival, paper trading and live execution remain gated. FYERS prohibits paper and virtual trading, including private real-time forward-testing, and use of its data to facilitate trading through another broker. Upstox and NSE enquiries remain pending. Global Datafeeds reports paper and virtual trading restrictions. Formal equity data rights, including authorized storage, retention, processing and any independent-broker use, require provider-specific review. This checkpoint is limited to synthetic research. Production readiness and real-market profitability remain unverified. [Provider readiness](docs/PROVIDER_READINESS.md)
 
 The existing causal feature engine, strategy plugins, passive baselines and execution diagnostics remain available for exploratory research. Provider-adjusted history cannot supply raw execution prices. Calendar, instrument-lifecycle, corporate-action and constituent evidence, protection latency and market realism remain open requirements. Licensed News and Event Intelligence and real-data dependency resolution remain on the [Roadmap](docs/ROADMAP.md). See the [release verification record](docs/PROGRESS.md).
 

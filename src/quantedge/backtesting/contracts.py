@@ -408,6 +408,14 @@ class BacktestConfig(BaseModel):
                 "The current warehouse runner supports authoritative signal-only replay."
             )
 
+        if (
+            self.execution_policy is not None
+            and self.execution_policy.governed_intraday is not None
+        ) or (self.accounting_policy is not None and self.accounting_policy.owner_selective_lots):
+            raise BacktestGovernanceError(
+                "Governed policies require the explicit synthetic warehouse runner."
+            )
+
     def config_digest(self) -> str:
         """Compute deterministic SHA-256 digest over logical backtest configuration."""
         payload = self.model_dump(mode="json", exclude={"code_revision"})

@@ -20,6 +20,7 @@ from quantedge.risk.contracts import (
     LossAdmission,
     LossLimits,
     LossStatus,
+    Price,
     Reason,
     RiskContract,
     RiskPolicy,
@@ -33,6 +34,22 @@ class LossControlError(ValueError):
     """Loss monitoring state or operator action could not be verified."""
 
 
+class ClosingMark(RiskContract):
+    instrument_id: Identity
+    price: Price
+    available_at_utc: UtcTime
+
+
+class ClosingValuation(RiskContract):
+    """Final regular or special session marks attested by the valuation caller."""
+
+    session_date: date
+    economic_at_utc: UtcTime
+    calendar_sha256: Sha256
+    marks: tuple[ClosingMark, ...]
+    conflicts: tuple[Identity, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+
 class EquityPoint(RiskContract):
     marked_at_utc: UtcTime
     equity: Cash = Field(gt=0)
@@ -40,10 +57,11 @@ class EquityPoint(RiskContract):
     session_date: date
     session_close_utc: UtcTime
     calendar_sha256: Sha256
+    closing: ClosingValuation | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LossState(RiskContract):
-    schema_version: Literal["1.0.0"] = "1.0.0"
+    schema_version: Literal["1.0.0", "1.1.0"] = "1.0.0"
     portfolio_id: Identity
     policy_sha256: Sha256
     sequence: int = Field(ge=0)
@@ -68,6 +86,9 @@ class LossState(RiskContract):
     daily_latched: bool = False
     weekly_latched: bool = False
     emergency: Reason | None = None
+    pending_close: ClosingValuation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def admission(self) -> LossAdmission:
@@ -127,6 +148,9 @@ def _check_snapshot(
     snapshot: PortfolioEquitySnapshot | None,
     at: datetime,
     calendar: ExchangeCalendar,
+    closing: ClosingValuation | None = None,
+    *,
+    provisional: bool = False,
 ) -> tuple[Reason, TradingDayEntry | None]:
     if snapshot is None:
         return Reason.LOSS_EVIDENCE_MISSING, None
@@ -172,12 +196,34 @@ def _check_snapshot(
     if entry is None or entry.session is None:
         return Reason.LOSS_CALENDAR_UNVERIFIED, None
     opened, closed = entry.session.bounds_utc(day)
-    if not opened <= snapshot.snapshot_time_utc <= closed:
+    if closing is not None:
+        grace = limits.closing_grace_seconds
+        if (
+            grace is None
+            or closing.session_date != day
+            or closing.economic_at_utc != closed
+            or closing.calendar_sha256 != fingerprint(entry)
+            or closing.conflicts
+            or not closed <= at <= closed + timedelta(seconds=grace)
+            or at - closed > timedelta(seconds=limits.max_valuation_age_seconds)
+            or snapshot.snapshot_time_utc != at
+            or snapshot.open_positions_count != len(closing.marks)
+            or len({mark.instrument_id for mark in closing.marks}) != len(closing.marks)
+            or any(not closed <= mark.available_at_utc <= at for mark in closing.marks)
+        ):
+            return Reason.LOSS_EVIDENCE_INVALID, None
+    elif not opened <= snapshot.snapshot_time_utc <= closed:
         return Reason.LOSS_EVIDENCE_INVALID, None
+    elif limits.closing_grace_seconds is not None and at >= closed and not provisional:
+        return Reason.LOSS_EVIDENCE_MISSING, None
     return Reason.OK, entry
 
 
-def _point(snapshot: PortfolioEquitySnapshot, entry: TradingDayEntry) -> EquityPoint:
+def _point(
+    snapshot: PortfolioEquitySnapshot,
+    entry: TradingDayEntry,
+    closing: ClosingValuation | None = None,
+) -> EquityPoint:
     if entry.session is None or snapshot.total_equity is None:
         raise LossControlError("Equity point requires an active session and complete equity.")
     return EquityPoint(
@@ -187,6 +233,7 @@ def _point(snapshot: PortfolioEquitySnapshot, entry: TradingDayEntry) -> EquityP
         session_date=entry.trading_date,
         session_close_utc=entry.session.bounds_utc(entry.trading_date)[1],
         calendar_sha256=fingerprint(entry),
+        closing=closing,
     )
 
 
@@ -196,8 +243,13 @@ def _mark_inputs(
     snapshot: PortfolioEquitySnapshot | None,
     at: datetime,
     calendar: ExchangeCalendar,
+    closing: ClosingValuation | None,
+    *,
+    provisional: bool,
 ) -> tuple[Reason, EquityPoint | None]:
-    reason, entry = _check_snapshot(state.portfolio_id, limits, snapshot, at, calendar)
+    reason, entry = _check_snapshot(
+        state.portfolio_id, limits, snapshot, at, calendar, closing, provisional=provisional
+    )
     if reason != Reason.OK:
         return reason, None
     if (
@@ -222,9 +274,10 @@ def _mark_inputs(
         previous = _observed_day(calendar, last.session_date, at)
         if previous is None or previous.session is None:
             return Reason.LOSS_CALENDAR_UNVERIFIED, None
-        if (
-            previous.session.bounds_utc(last.session_date)[1] != last.session_close_utc
-            or last.marked_at_utc != last.session_close_utc
+        if previous.session.bounds_utc(last.session_date)[1] != last.session_close_utc or (
+            last.marked_at_utc != last.session_close_utc
+            if limits.closing_grace_seconds is None
+            else last.closing is None or fingerprint(previous) != last.closing.calendar_sha256
         ):
             return Reason.LOSS_SESSION_GAP, None
         closure_issue = _verify_closed_days(
@@ -234,8 +287,11 @@ def _mark_inputs(
             return closure_issue, None
     elif entry.session.bounds_utc(entry.trading_date)[1] != last.session_close_utc:
         return Reason.LOSS_CALENDAR_UNVERIFIED, None
-    point = _point(snapshot, entry)
-    if point.marked_at_utc == last.marked_at_utc and point != last:
+    point = _point(snapshot, entry, closing)
+    if point != last and (
+        point.marked_at_utc == last.marked_at_utc
+        or (point.session_date == last.session_date and last.closing is not None)
+    ):
         return Reason.LOSS_EVIDENCE_INVALID, None
     return Reason.OK, point
 
@@ -293,8 +349,36 @@ def _observe(
     snapshot: PortfolioEquitySnapshot | None,
     at: datetime,
     calendar: ExchangeCalendar,
+    closing: ClosingValuation | None = None,
+    *,
+    provisional: bool = False,
+    pending_close: ClosingValuation | None = None,
 ) -> LossState:
-    issue, point = _mark_inputs(state, limits, snapshot, at, calendar)
+    issue, point = _mark_inputs(
+        state, limits, snapshot, at, calendar, closing, provisional=provisional
+    )
+    if pending_close is not None:
+        date_at = at.astimezone(IST).date()
+        entry = _observed_day(calendar, date_at, at)
+        grace = limits.closing_grace_seconds
+        if (
+            snapshot is not None
+            or closing is not None
+            or grace is None
+            or entry is None
+            or entry.session is None
+            or pending_close.session_date != date_at
+            or pending_close.calendar_sha256 != fingerprint(entry)
+            or pending_close.economic_at_utc != entry.session.bounds_utc(date_at)[1]
+            or not pending_close.economic_at_utc
+            <= at
+            <= pending_close.economic_at_utc + timedelta(seconds=grace)
+            or any(
+                not pending_close.economic_at_utc <= mark.available_at_utc <= at
+                for mark in pending_close.marks
+            )
+        ):
+            raise LossControlError("Invalid pending closing evidence.")
     emergency = state.emergency
     daily, weekly = state.daily_latched, state.weekly_latched
     daily_loss, weekly_loss, drawdown = state.daily_loss, state.weekly_loss, state.drawdown
@@ -331,6 +415,7 @@ def _observe(
         and state.valuation_sha256 == observed
         and state.valuation_valid == (point is not None)
         and state.valuation_issue == issue
+        and state.pending_close == pending_close
         and (state.status, state.reason, state.last_good)
         == (status, reason, point or state.last_good)
     ):
@@ -343,6 +428,7 @@ def _observe(
         reason=reason,
         emergency=emergency,
         last_good=point or state.last_good,
+        pending_close=pending_close,
         valuation_sha256=observed,
         valuation_valid=point is not None,
         valuation_issue=issue,
@@ -400,6 +486,7 @@ class LossMonitor:
             raise LossControlError("Opening evidence requires net unrealized P&L.")
         point = _point(snapshot, entry)
         state = LossState(
+            schema_version="1.0.0" if monitor.limits.closing_grace_seconds is None else "1.1.0",
             portfolio_id=monitor.portfolio_id,
             policy_sha256=monitor.policy_sha256,
             sequence=0,
@@ -502,7 +589,7 @@ class LossMonitor:
         calendar: ExchangeCalendar,
     ) -> LossState:
         """Evaluate a recognition-time valuation against the same durable loss rules."""
-        return _observe(state, self.limits, snapshot, at, calendar)
+        return _observe(state, self.limits, snapshot, at, calendar, provisional=True)
 
     def latch_projection(self, projected: LossState) -> LossState:
         """Persist a same-session breach without using a provisional mark as a closing anchor."""
@@ -540,9 +627,15 @@ class LossMonitor:
         *,
         at: datetime,
         calendar: ExchangeCalendar,
+        closing: ClosingValuation | None = None,
+        pending_close: ClosingValuation | None = None,
     ) -> LossState:
         _aware(at)
-        return self._apply(lambda state: _observe(state, self.limits, snapshot, at, calendar))
+        return self._apply(
+            lambda state: _observe(
+                state, self.limits, snapshot, at, calendar, closing, pending_close=pending_close
+            )
+        )
 
     def emergency_halt(
         self,

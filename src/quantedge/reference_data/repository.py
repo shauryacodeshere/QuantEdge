@@ -593,6 +593,24 @@ class ReferenceDataRepository:
         entries = [TradingDayEntry.model_validate_json(str(r["entry_json"])) for r in rows]
         return ExchangeCalendar.from_revision_log(entries)
 
+    def verify_synthetic_calendar_provenance(self, entries: tuple[TradingDayEntry, ...]) -> None:
+        """Verify selected revisions against the archive's synthetic-import marker and payload."""
+        with self._read_conn() as conn:
+            for entry in entries:
+                row = conn.execute(
+                    "SELECT entry_json, is_synthetic FROM exchange_calendar_entries "
+                    "WHERE trading_date = ? AND revision = ?",
+                    (entry.trading_date.isoformat(), entry.revision),
+                ).fetchone()
+                if (
+                    row is None
+                    or not row["is_synthetic"]
+                    or TradingDayEntry.model_validate_json(str(row["entry_json"])) != entry
+                ):
+                    raise ReferenceDataError(
+                        f"Calendar entry {entry.trading_date} has no matching synthetic import."
+                    )
+
     def load_corporate_action_ledger(self) -> CorporateActionLedger:
         """Load all revisioned corporate actions into `CorporateActionLedger`."""
         with self._read_conn() as conn:

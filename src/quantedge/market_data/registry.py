@@ -50,6 +50,7 @@ class InstrumentRegistry:
 
     def __init__(self, instruments: Iterable[Instrument] = ()) -> None:
         self._by_id: dict[str, Instrument] = {}
+        self._provider_candidates: dict[tuple[str, str], list[Instrument]] = {}
         for inst in sorted(instruments, key=lambda item: item.instrument_id):
             self._register(inst)
 
@@ -94,6 +95,13 @@ class InstrumentRegistry:
                             )
 
         self._by_id[instrument.instrument_id] = instrument
+        aliases = {
+            (provider, symbol)
+            for spec in instrument.specifications
+            for provider, symbol in spec.provider_symbols.items()
+        }
+        for alias in aliases:
+            self._provider_candidates.setdefault(alias, []).append(instrument)
 
     @classmethod
     def from_instruments(cls, instruments: Iterable[Instrument]) -> InstrumentRegistry:
@@ -174,7 +182,7 @@ class InstrumentRegistry:
         normalized_provider = provider.strip().lower()
         normalized_symbol = provider_symbol.strip()
         matches: list[Instrument] = []
-        for inst in self._by_id.values():
+        for inst in self._provider_candidates.get((normalized_provider, normalized_symbol), []):
             if not inst.is_active_on(as_of):
                 continue
             try:

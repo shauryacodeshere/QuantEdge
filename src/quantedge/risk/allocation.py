@@ -58,14 +58,14 @@ def allocation_usage(
         position = held.get(row.instrument_id)
         if owner is None or position is None or owner.product_type != row.product_type:
             return None, Reason.INCONSISTENT_STRATEGY_ATTRIBUTION
-        stop = position.protective_stop
+        stop = row.owner_stop if row.owner_stop is not None else position.protective_stop
         if stop is None:
             return None, Reason.UNKNOWN_OPEN_POSITION_RISK
         quantities[row.instrument_id] += row.quantity
         add_usage(
             row.strategy_id,
             position.market.price * row.quantity,
-            (position.market.price - stop) * row.quantity,
+            max(Decimal(0), position.market.price - stop) * row.quantity,
         )
     if any(quantities[name] > position.quantity for name, position in held.items()):
         return None, Reason.INCONSISTENT_STRATEGY_ATTRIBUTION

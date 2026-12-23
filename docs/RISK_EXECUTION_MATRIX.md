@@ -109,3 +109,76 @@ Phase 5D.1E returned **CONDITIONAL GO** for local synthetic risk and governed de
 `PARTIAL_RISK` identifies opt-in checks or an attached loss monitor outside the complete governed policy. Raw entries can still reach ordinary admission subject to the applicable simulator and monitor checks. DAY entries can fill on a gap up without the governed per-share entry cap, subject to the existing cash and fill rules. Loss valuation cadence and closing observations depend on the caller. An attached monitor enforces the recorded halt, and conservative handling of missing or stale evidence still applies.
 
 Only the bound governed synthetic simulator emits `FULLY_GOVERNED`. The execution profile is bound to the report fingerprint. Warehouse persistence rejects partial-risk and fully governed execution profiles. Authoritative signal-only replay retains its eligibility checks, and authoritative execution remains blocked. Research mode is the release scope. Real ingestion, archival, paper trading and live execution remain gated.
+
+## Phase 5D.2A dispositions
+
+| Finding | Disposition |
+| --- | --- |
+| F6 | Fixed in the opt-in local governed path. Closing evidence has a distinct economic time, observed availability and processing cutoff. Staggered closes are journaled within grace. Missing, conflicting or expired evidence blocks new exposure. Completed closes are immutable and cannot retroactively authorize fills. Historical profiles retain their original semantics. |
+| F8 | Open. Pending close evidence and halt state survive a loss-journal restart. Durable order, inventory and broker state recovery and wider execution integration remain separate. |
+| F9 | Partially addressed. Actual processing and stop activation are enforced and measured separately from the first observed eligible full bar and modeled liquidation. Minute-bar sequencing and unobserved intrabar risk remain unresolved. |
+
+The Phase 5D.2A benchmark preserves the v0.8.0 fixtures and reports six new deterministic scenarios. Owner-selective lots, governed intraday and warehouse execution, and broker integration retain their existing scope. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. [Phase 5D.2A benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2A.md)
+
+## Phase 5D.2B dispositions
+
+| Finding | Disposition |
+| --- | --- |
+| F4 | Fixed within opt-in local causal governed delivery. Orders, lots, reservations, fills and charges bind to the owner. Legacy exploratory and single-owner accounting retain their original basis and digests. |
+| F8 | Open. Emergency halts persist in the loss journal. Durable order, owner inventory and broker reconciliation and integration remain separate. |
+| F9 | Partially addressed by Phase 5D.2A. Owner-specific stops preserve recognition, activation and full-bar eligibility rules. Minute-bar ordering remains uncertain. |
+
+Multi-strategy holdings can coexist in one instrument. The same owner must be flat with its prior BUY resolved before opening another position in that instrument. Independent stops cannot consume the peer's reservation. Governed SELL cancellation requires atomic owner replacement. Emergency recovery is tied to the failed entry's owner. A portfolio halt blocks new risk and can cancel pending BUYs. Whole-account automatic liquidation across owners remains gated pending coordination and reconciliation. [Phase 5D.2B benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2B.md)
+
+## Phase 5D.2C dispositions
+
+| Path | Local synthetic enforcement |
+| --- | --- |
+| Intraday BUY | Explicit product and approved intraday strategy allocation. IOC, full pretrade and remaining-reservation checks, exclusive calendar-relative cutoff at decision and recognition. |
+| Intraday protection | Owner-backed DAY stop with modeled activation latency and full-bar eligibility. A strategy cannot scale into existing inventory in the same instrument. |
+| Session square-off | Cancel increasing intraday orders, then schedule owner-specific DAY market exits. Reuse existing marketable exit reservations. Restore the prior stop and reservations on a failed local handoff. |
+| Scoped emergency | Journal explicit operator authority and scope. Keep the portfolio halt latched, cancel pending entries, preserve unaffected SELLs and submit owner-specific market exits for unreserved remainder. Delivery exits can remain GTC. |
+| Session failure | Incomplete, delayed, absent or illiquid bars may leave residual intraday inventory. At close record the unresolved quantity and block new exposure. Encountering a subsequent session stops replay before intraday carry or settlement. |
+| External execution | Authoritative warehouse execution, real ingestion and archival, paper and live execution remain gated. |
+
+F4 and F6 retain their scoped fixes. F8 remains open for durable order and position recovery, warehouse integration and broker reconciliation. F9 remains partial because minute bars leave protection gaps and intrabar uncertainty. The new scope preserves F1–F7 protections and the separately deferred non-IOC reservation-surplus issue. [Phase 5D.2C benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2C.md)
+
+## Phase 5D.2D warehouse dispositions
+
+| Path | Enforcement and resulting scope |
+| --- | --- |
+| Signal-only warehouse | Existing dataset, licensing, reference and causal-context checks. Reports retain the signal-only scope. |
+| Legacy exploratory warehouse | Existing ordinary, managed, paired-exit and legacy square-off routes retain legacy execution evidence. The store rejects a governed profile in this format. |
+| Partial-risk local simulation | Existing opt-in checks and attached loss-monitor restrictions remain in force. This profile cannot certify warehouse execution. |
+| Governed synthetic warehouse BUY | Explicit Python runner, verified synthetic seal, observed RAW M1 market evidence, independent admission and pre-match revalidation. Custom intent adapters must match the current strategy signal and its owner, product, side, instrument and cutoff. Direct BUY submission stays closed. |
+| Governed synthetic warehouse SELL | Owner-checked stop replacement, existing governed protection, intraday square-off and explicit operator-authorized emergency coordination. Unresolved exposure retains inventory and its failure status. |
+| Experiments and walk-forward | Existing synthetic legacy research remains available within its scope. Requests using governed accounting or execution configuration fail before execution through these legacy runners. |
+| Authoritative execution | F1 remains enforced. The authoritative execution request fails before order admission or result persistence. |
+
+F1–F7 retain their scoped remediations. F8 remains open for durable orders and inventory, broker acknowledgments and reconciliation, and remaining research-runner and production integration. F9 remains partial because minute bars leave protection latency and intrabar ordering unresolved.
+
+## Phase 5D.4 audit remediation
+
+| Finding | Verified boundary |
+| --- | --- |
+| M1 | Physical checksums and manifest identity remain mandatory. Independent equivalent seals reproduce logical dataset, replay, execution, accounting and research result fingerprints. |
+| M2 | Governed valuation, risk marks, return histories and coverage use the bound grace and maximum valuation age. Delayed final candles remain valuation-only after the regular close. |
+| M3 | Legacy and governed strategy callbacks use a decision-scoped projection. Observed announcements can reveal future effective dates. Unobserved lifecycle fields, later specifications and provider aliases are gated. |
+| L1 | Governed warehouse `execution_delay_seconds == 0` remains enforced. Actual availability and full-bar eligibility still control execution. |
+| L2 | The synthetic per-instrument-day DP fee remains attributed to the first qualifying seller. A different sale order can shift strategy-level net P&L while aggregate charges and accounting reconcile. |
+
+F1–F9 retain their original meanings and prior scoped safeguards. F8 remains open for durable execution recovery and broker reconciliation. F9 remains partial for protection latency and minute-bar sequencing. [Phase 5D.4 benchmark](GOVERNED_WAREHOUSE_BENCHMARK_5D4.md)
+
+## Phase 5D.5 targeted verification
+
+| Finding | Current evidence |
+| --- | --- |
+| M1 | Eight pairs of independently sealed warehouses reproduced their logical dataset, replay, execution, accounting and semantic result fingerprints within the current source identity. Physical receipts remained distinct. An attached quality report reproduced logical quality across layouts and remained bound to its exact physical seal. A report from the other seal was rejected. |
+| M2 | Closing observations at zero, one and exactly five seconds preserved eligible coverage and closing valuation under the five-second policy. Six seconds exceeded grace, and four seconds exceeded a three-second valuation-age cap. Staggered marks preserved their individual availability and finalized at the processing cutoff. Delayed closing observations supplied no post-close fills. |
+| M3 | Legacy and governed strategy callbacks withheld unannounced delisting metadata. Known delisting dates became visible at announcement and changed status on the effective date. Future suspension and resumption data left earlier decisions unchanged and became visible at their observed cutoffs. |
+
+F8 remains open. The loss journal can restore a halt and pending close evidence. Durable reconstruction of working orders, reservations, owner inventory and in-flight fills, broker acknowledgments and reconciliation, and governed integration with managed strategies, experiments and walk-forward runners remain outside this checkpoint.
+
+F9 remains partial. The simulator records protection activation and the first eligible full-bar opportunity. Minute OHLC leaves the order of high, low, fill and stop touch unresolved within a candle. A modeled opportunity provides no guarantee of liquidity or an exit fill. Gaps and delays can leave held shares exposed before protection can match.
+
+L1 retains the zero extra warehouse entry-clock delay constraint. L2 retains first-qualifying-seller attribution of the synthetic instrument-day DP fee. Non-IOC reservation surplus remains separately deferred. The scoped checkpoint is synthetic research only. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated.

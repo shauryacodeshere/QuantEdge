@@ -584,3 +584,59 @@ Preserve backed stops and attempt a single owner-scoped market exit for the unco
 The position ledger consumes FIFO lots for acquisition attribution while realized P&L follows weighted-average cost. A legacy exit attributed to a second strategy could consume the first strategy's lot and misstate both strategies' remaining capital and planned risk. Derive governed ownership from joined acquisition lots, recognized orders and working reservations, and enforce it before admission and matching. Keep the existing flat-entry rule until Phase 5D.2B supplies owner-selective accounting. Historical lots, reports and exploratory behavior retain their original provenance.
 
 Use named synthetic timelines with exact observation inputs and repeated fingerprints. Record stop eligibility, the first observed liquid full bar and an actual exit separately. Sparse gaps provide no observations about the intervening price path. Use the same fixture functions in the benchmark command and regression tests.
+
+### ADR-066 — Separate Global Datafeeds claims from sample evidence
+
+Record owner-relayed product and usage claims in the existing provider matrix. Keep local spot-index inspection separate from equity validation and formal licensing. A diagnostic mapping of the last-second minute label can test slot coverage without establishing historical availability. Second-level collisions and zero quote fields in the index sample leave equity execution compatibility unverified. Phase 1C.5F will evaluate FYERS reconstruction separately against independent raw equity controls and verified corporate actions. [Provider readiness](PROVIDER_READINESS.md)
+
+### ADR-067 — Finalize closes at their actual observation cutoff
+
+A strict equality check between accounting mark time and scheduled close confused delayed evidence with a missed session. The opt-in local governed path binds a completed final interval to verified calendar evidence. It journals partial closing marks until every held instrument is accounted for within grace, and uses the resulting close only for decisions processed afterward. It preserves the order lifecycle and disables matching from close observations processed after session end. A restored journal preserves partial evidence and halts. Restoring accounting, positions and orders remains separate.
+
+Protection submission remains causal to fill recognition. The existing full-bar rule preserves timing uncertainty when the stop becomes eligible after a minute opens. A configured activation delay keeps pending protection from qualifying new risk. Compare modeled time, observed bar timing and recognized execution separately in a new benchmark. [Phase 5D.2A benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2A.md)
+
+### ADR-068 — Scope inventory ownership and FIFO to the originating strategy
+
+Account-level averaged P&L and unrestricted FIFO attribution could consume one strategy's lot when another strategy sold. Local governed delivery now opts into owner-selective lots tied to recognized order and fill identities. The reservation and booked fees follow the same owner. Exact lot costs and paise allocation reconcile the account and strategy P&L. Same-owner scale-ins remain gated, while differently owned positions can coexist under portfolio caps.
+
+Protection and recovery retain owner-specific quantities and a shared candle liquidity budget. An emergency halt has account-wide admission and BUY cancellation authority. Liquidation across owners needs a separate coordinator to allocate execution and reconcile every reservation, fill and charge. [Benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2B.md)
+
+### ADR-069 — Schedule owner-specific intraday and emergency exits in local governed replay
+
+An account-level market sell lacks the product and owner evidence needed to release the correct reservation and consume the correct acquisition lots. Synthetic governed execution schedules inventory-backed exits for each owner and product. Account-wide cash and instrument exposure still aggregate. An authorized emergency request journals the scope under the portfolio halt, cancels pending entries and orders the selected owner positions by strategy ID, instrument ID and product. Scoped exits preserve peers' stops. A triggered stop or existing market order keeps its reservation and works its remaining shares. An untriggered stop is cancelled and replaced within a local, owner-specific transaction. A failed handoff restores the previous order and reservations and leaves the entry controls latched.
+
+The scheduler chooses the first actual processing cutoff in the verified square-off window. Matching needs a completed eligible bar with an open at or after order eligibility. An illiquid or missing final observation can leave a residual. The simulator ends the session with that inventory still in the book and halts before unsupported next-session carry. Delayed close evidence may support valuation under the existing grace policy. The account can expose interim market exits without stop coverage, and the audit timestamps preserve that interval. The transaction covers simulator state. Broker acknowledgments, cancellation latency, durable recovery and authoritative warehouse execution require separate work.
+
+### ADR-070 — Route sealed synthetic warehouse replay through the governed simulator
+
+The legacy warehouse managers, custom proposers and persisted execution artifacts predate mandatory risk integration. An explicit synthetic runner preserves their existing contracts and connects the same warehouse reader and strategy context to the governed simulator. Trusted research plugins can supply a signal or a matching intent. The adapter checks owner, product, instrument, side and timing before admission. The simulator makes independent decisions and alone recognizes fills. A parallel risk implementation or a reclassification of legacy artifacts would leave unverified order paths and historical provenance ambiguous.
+
+The initial scope uses a zero extra entry-clock delay and the existing full-bar rule. Positive extra clock delays would require retaining an IOC until an independently revalidated full-bar opportunity. Actual observation delays and modeled protection activation still apply. Approved full-session synthetic fixtures use observed M1 prices, a stable cash-equity specification, explicit settlement and corporate-action coverage, and archived calendar and optional as-of constituent evidence. Dedicated reporting keeps incomplete valuation and unresolved exposure visible. Managed plugin migration, experiment and walk-forward adoption, authoritative execution and durable execution recovery remain separate.
+
+### ADR-071 — Separate logical research identity, physical custody and observed metadata
+
+Fresh seals can assign different file identities to the same candles. Using the physical seal as a correlation source caused risk decisions to depend on that layout. The governed warehouse uses a deterministic streamed digest of the complete verified candle data and reference identity for research evidence. The full artifact retains the physical manifest and verification data. Historical artifact hashes keep their original algorithm.
+
+The governed simulator derives valuation grace from its bound loss policy. Accounting, local risk marks and warehouse return and coverage evidence share the same acceptance rule. The final verified candle can enter valuation at its actual processing cutoff within both grace and valuation age. Matching retains the regular-session boundary. The two clocks remain separate in the receipts.
+
+Legacy and governed strategy contexts now project decision-scoped metadata. Effective specification data, observed lifecycle dates and announced symbol changes follow their separate temporal rules. Source ingestion fields, undated provider mappings and future specification details stay outside the projection. Structural validation receives a safe opening registry view. Research plugins execute as trusted Python code.
+
+### ADR-072 — Normalize Global Datafeeds samples in an isolated local diagnostic stream
+
+Local bulk samples can be larger than the bounded generic inspector. The dedicated adapter parses CSV and ZIP members incrementally and reuses the canonical candle and registry contracts. A disposable disk index tracks interval identity and supports a sorted merge without retaining the sample in memory. ZIP members are streamed, with path, metadata and expansion checks. Duplicate keys remain unavailable as normalized candidates.
+
+Price basis, clock convention and session handling require explicit evidence. A declared shipment labelled unadjusted remains unverified for raw execution. Paired factors and completeness are diagnostic outputs. The adapter and CLI have no warehouse publication or archival route. This keeps provenance and approval separate from sample consistency.
+
+### ADR-073 — Bind split and bonus research views to decision-scoped evidence
+
+The existing price-only helper provides exploratory arithmetic. Its optional cutoffs and raw metadata alone are insufficient evidence for point-in-time research. A retrospective vendor series could rebase a historical price or volume before the underlying action was known.
+
+Use a separate, versioned research result over the existing ledger and raw candle contract. Require a verified source and complete revision inventory at the decision boundary. Causal corrections supersede older revisions only after observed availability and receipt. Apply the reciprocal price multiplier to adjusted share volume. Keep exact ratios and original observations alongside rounded Decimal values. A content-addressed manifest makes the decision reproducible and preserves synthetic provenance.
+
+Replacing the existing helper or extending the canonical candle with fractional share volume would change execution-facing and historical behavior. The new batch view requires an explicit research adapter for feature integration. Dividend, rights, merger and demerger methodology, verification of real reference coverage and authoritative publication remain outside this decision.
+
+### ADR-074 — Separate minute and daily evidence in independent reconciliation
+
+Reuse the bounded local inspection and per-field comparison path for independently sourced equity observations. Reuse calendar buckets and the existing aggregator for complete daily candles. Run the minute comparison directly whenever both inputs contain minutes. Deriving daily candles preserves session-level statistics but loses the sequence of extrema, as shown by a synthetic stop and target threshold discrepancy.
+
+Keep publisher provenance, structural checks, caller-supplied verification and cross-source agreement distinct. The report binds the two source byte identities and exposes unmatched intervals, unresolved sessions and action evidence beside matched field errors. An alternative that declares minute accuracy from equal daily aggregates would miss actionable price differences. Bulk reconciliation and independent authentication of source claims remain separate work.

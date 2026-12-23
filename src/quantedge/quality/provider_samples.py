@@ -657,7 +657,9 @@ class Tolerances(Contract):
     top: int = Field(default=10, ge=1, le=50)
 
 
-def compare(left: Inspected, right: Inspected, tolerances: Tolerances) -> dict[str, object]:
+def compare(
+    left: Inspected, right: Inspected, tolerances: Tolerances, *, include_values: bool = False
+) -> dict[str, object]:
     a, b = left.spec, right.spec
 
     def volume_units(spec: SampleSpec) -> str:
@@ -699,6 +701,7 @@ def compare(left: Inspected, right: Inspected, tolerances: Tolerances) -> dict[s
     sums: dict[str, Decimal] = {}
     extrema: dict[str, Decimal] = {}
     exceeded: Counter[str] = Counter()
+    missing_volume = 0
     discrepancies = []
     for key in matched:
         first, second = left.candles[key], right.candles[key]
@@ -713,6 +716,8 @@ def compare(left: Inspected, right: Inspected, tolerances: Tolerances) -> dict[s
             absolute = abs(prior - other)
             relative = absolute / prior
             detail[field] = {"absolute": absolute, "relative_to_left": relative}
+            if include_values:
+                detail[f"{field}_values"] = {"left": prior, "right": other}
             for kind, amount in (("abs", absolute), ("relative", relative)):
                 metric = f"{field}_{kind}"
                 extrema[metric] = max(extrema.get(metric, Decimal(0)), amount)
@@ -727,8 +732,13 @@ def compare(left: Inspected, right: Inspected, tolerances: Tolerances) -> dict[s
         detail["volume_right_minus_left"] = volume
         if volume is not None:
             exceeded["volume"] += int(abs(volume) > tolerances.volume_abs)
+        else:
+            missing_volume += 1
+        if include_values:
+            detail["volume_values"] = {"left": first.volume, "right": second.volume}
         discrepancies.append((peak, abs(volume) if volume is not None else 0, detail))
     return {
+        **({"matched_with_unavailable_volume": missing_volume} if include_values else {}),
         "schema_version": "1.0",
         "classification": "offline_diagnostic_only",
         "left_sha256": left.report["sha256"],

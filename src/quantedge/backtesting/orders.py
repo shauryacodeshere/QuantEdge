@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from quantedge.backtesting.exceptions import BacktestError
 from quantedge.core import ExecutionMode
-from quantedge.portfolio import OrderSide, OrderType, TimeInForce
+from quantedge.portfolio import OrderSide, OrderType, ProductType, TimeInForce
 
 
 class OrderExecutionError(BacktestError):
@@ -249,6 +249,7 @@ class SimulatedOrder(BaseModel):
     intent_id: str = Field(min_length=8)
     idempotency_key: str = Field(min_length=8)
     strategy_id: str = Field(min_length=1)
+    product_type: ProductType | None = Field(default=None, exclude_if=lambda value: value is None)
     execution_mode: ExecutionMode
     instrument_id: str = Field(min_length=1)
     side: OrderSide
@@ -380,6 +381,12 @@ class InitialProtectionInterval(BaseModel):
     recognized_at_utc: datetime
     ended_at_utc: datetime
     end_reason: _ProtectionEnd
+    opportunity_available_at_utc: datetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    opportunity_processed_at_utc: datetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ProtectionDiagnostics(BaseModel):
@@ -458,14 +465,69 @@ class ProtectionFailureEvidence(BaseModel):
         return self
 
 
+class LiquidationScope(BaseModel):
+    """One reconciled, product-specific owner position eligible for coordinated reduction."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategy_id: str = Field(min_length=1)
+    instrument_id: str = Field(min_length=1)
+    product_type: ProductType
+
+
+class LiquidationEvent(BaseModel):
+    """Causally recorded transition or terminal evidence for a coordinated exit."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    at_utc: datetime
+    trigger: Literal["square_off", "emergency", "session_end", "replay_end", "entry_cleanup"]
+    status: Literal[
+        "exit_pending", "replacement_failed", "cancellation_failed", "unresolved_exposure"
+    ]
+    scope: LiquidationScope
+    quantity: int = Field(gt=0)
+    reserved_quantity: int = Field(ge=0)
+    unprotected_quantity: int = Field(ge=0)
+    activation_pending_quantity: int = Field(ge=0)
+    liquidation_pending_quantity: int = Field(ge=0)
+    exit_order_ids: tuple[str, ...] = ()
+    stop_order_ids: tuple[str, ...] = ()
+    operator_id: str | None = None
+    authority_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    scheduled_close_utc: datetime | None = None
+    calendar_sha256: str | None = None
+
+
+class EntryRevalidationEvidence(BaseModel):
+    """Independent risk reevaluation before an eligible BUY matching opportunity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    order_id: str
+    recognized_at_utc: datetime
+    modeled_at_utc: datetime
+    prior_remaining_quantity: int = Field(gt=0)
+    permitted_quantity: int = Field(ge=0)
+    reason: str
+
+
 class ExecutionReport(BaseModel):
     """Immutable summary of order lifecycle transitions, fills, and simulation diagnostics."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     schema_version: str = Field(default="1.0.0", min_length=1)
+    owner_selective_lots: bool = Field(default=False, exclude_if=lambda value: not value)
     execution_profile: ExecutionProfile | None = Field(default=None, exclude_if=lambda v: v is None)
     entry_controls_faulted: bool = Field(default=False, exclude_if=lambda v: not v)
+    governed_intraday: bool = Field(default=False, exclude_if=lambda value: not value)
+    liquidation_events: tuple[LiquidationEvent, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    entry_revalidation: tuple[EntryRevalidationEvidence, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     final_orders: tuple[SimulatedOrder, ...]
     fills: tuple[FillRecord, ...]
     audit_events: tuple[OrderAuditEvent, ...]

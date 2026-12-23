@@ -14,3 +14,98 @@ nse-direct = "pending"
 # Each claim has a status, detail, evidence reference and optional evidence_date.
 # These entries document evidence only. They do not grant operational approval.
 [claims]
+
+[claims.global-datafeeds.historical_coverage]
+status = "advertised"
+detail = "Historical equity data from 2010. Instrument, exchange and resolution depth remain unverified."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.raw_prices]
+status = "advertised"
+detail = "Unadjusted OHLCV is offered. No tradable-equity sample has verified this claim."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.adjusted_prices]
+status = "advertised"
+detail = "Adjusted OHLCV covers splits and bonuses and excludes dividends. Factors, rounding, volume treatment and revisions need validation."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.historical_ticks]
+status = "advertised"
+detail = "Historical tick data is offered. The inspected Nifty50 spot file uses second-resolution labels with unresolved within-second sequencing."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.historical_bid_ask]
+status = "advertised"
+detail = "Historical best bid and ask are offered. The spot-index sample contains zero bid and ask prices and quantities throughout."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.instrument_master]
+status = "advertised"
+detail = "Instrument master add-on, with delisted companies and symbol-change evidence also reported. Product scope and records pending."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.historical_constituents]
+status = "advertised"
+detail = "Historical constituents are offered. Point-in-time availability and coverage need sample verification."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.corporate_actions]
+status = "advertised"
+detail = "Historical corporate-action records are offered. Event completeness, revisions and publication times need sample verification."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.pricing]
+status = "advertised"
+detail = "Owner-relayed quote of INR 6000 plus 18% GST per year for Nifty50 spot-index minute data only."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.bulk_download_limits]
+status = "advertised"
+detail = "One-time bulk CSV delivery is offered. Delivery and package scope remain open."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.local_retention]
+status = "advertised"
+detail = "Permanent local retention is reported for one-time bulk delivery. Written terms and scope remain pending."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.post_expiry_retention]
+status = "unknown"
+detail = "Bulk retention is reported. Subscription expiry terms are unverified."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.research]
+status = "advertised"
+detail = "Private offline use is reported. Confirm formal research and publication terms."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.ml]
+status = "advertised"
+detail = "Private offline ML training is reported. Obtain formal terms."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.derived_models]
+status = "advertised"
+detail = "Retention of privately trained models is reported. Downstream usage and sharing rights remain open."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.private_vps]
+status = "advertised"
+detail = "Private VPS use is reported. Confirm hosting, processing, access and geography terms."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.cross_broker]
+status = "advertised"
+detail = "Independent broker execution is vendor-reported and subject to licensing. Formal approval is pending."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.paper_trading]
+status = "denied"
+detail = "Vendor-reported paper and virtual trading prohibition, including a stated restriction involving other providers. Exact cross-provider scope needs written terms."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"
+
+[claims.global-datafeeds.forward_testing]
+status = "unknown"
+detail = "Clarify forward-testing scope separately from the paper and virtual trading prohibition."
+reference = "Owner-relayed Global Datafeeds vendor correspondence, Phase 1C.5E"

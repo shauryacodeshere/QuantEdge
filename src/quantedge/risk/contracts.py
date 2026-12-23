@@ -147,6 +147,9 @@ class LossLimits(RiskContract):
     drawdown_review_fraction: Fraction
     drawdown_halt_fraction: Fraction
     max_valuation_age_seconds: int = Field(strict=True, gt=0, le=86400)
+    closing_grace_seconds: int | None = Field(
+        default=None, strict=True, ge=0, le=300, exclude_if=lambda value: value is None
+    )
     operator_ids: tuple[Identity, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -225,6 +228,7 @@ class WorkingOrder(RiskContract):
     remaining_quantity: Annotated[Quantity, Field(gt=0)]
     # Existing coordinated exits may share one inventory reservation.
     reservation_group: Identity | None = None
+    verified_owner_stop: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class AccountState(RiskContract):
@@ -402,6 +406,7 @@ class StrategyHolding(RiskContract):
     product_type: ProductType
     quantity: Annotated[Quantity, Field(gt=0)]
     acquisition_sha256: Sha256
+    owner_stop: Price | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StrategyPendingBuy(RiskContract):
@@ -495,6 +500,7 @@ class Reason(StrEnum):
     NOT_REQUIRED_FOR_EXIT = "not_required_for_exit"
     UNSUPPORTED_MODE = "unsupported_mode"
     UNSUPPORTED_INTENT = "unsupported_intent"
+    INTRADAY_ENTRY_WINDOW_CLOSED = "intraday_entry_window_closed"
     FUTURE_INTENT = "future_intent"
     MISSING_INSTRUMENT = "missing_instrument"
     MISMATCHED_INSTRUMENT = "mismatched_instrument"

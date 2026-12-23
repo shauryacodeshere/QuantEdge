@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from quantedge.backtesting.execution_sim import OhlcExecutionSimulator
 from quantedge.backtesting.orders import ExecutionReport, OrderExecutionError
@@ -34,12 +34,13 @@ from quantedge.strategies.contracts import ObservationBatch
 
 class GovernedReplayResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    schema_version: Literal["1.0.0"] = "1.0.0"
+    schema_version: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0"] = "1.0.0"
     scope: Literal["synthetic_local_risk_governed"] = "synthetic_local_risk_governed"
     policy_sha256: str
     execution_policy_sha256: str
     observation_sha256: str
     batches: int
+    intraday_rollover_blocked: bool = Field(default=False, exclude_if=lambda value: not value)
     decisions: tuple[RiskDecision, ...]
     final_loss: LossState
     loss_transitions: tuple[LossState, ...]
@@ -63,6 +64,7 @@ def run_governed_replay(
     batches: Iterable[ObservationBatch],
     propose: Callable[[ObservationBatch], tuple[TradeProposal, ...]],
     concentration: Callable[[datetime], ConcentrationEvidence],
+    observe_warmup: Callable[[ObservationBatch], None] | None = None,
 ) -> GovernedReplayResult:
     """Recognize and protect fills, value and halt, then evaluate competing proposals."""
     policy = simulator.governed_policy
@@ -98,14 +100,25 @@ def run_governed_replay(
         at = batch.decision_time_utc
         simulator.process_observation_batch(batch, calendar=calendar, registry=registry)
         current = loss_monitor.state()
-        if (current.status, current.reason) != (loss_state.status, loss_state.reason):
+        if (current.status, current.reason) != (loss_state.status, loss_state.reason) or (
+            simulator.causal_session_handling
+            and (
+                current.pending_close != loss_state.pending_close
+                or (
+                    current.last_good.closing is not None
+                    and current.last_good != loss_state.last_good
+                )
+            )
+        ):
             transitions.append(current)
         loss_state = current
+        if simulator.intraday_rollover_failed:
+            break
         for bar in batch.observations:
             previous = marks.get(bar.instrument_id)
             if (
                 bar.instrument_id in instruments
-                and simulator.accepts_governed_mark(bar, calendar, registry)
+                and simulator.accepts_governed_valuation_mark(bar, calendar, registry, at=at)
                 and (previous is None or bar.bar_close_time_utc > previous.event_at_utc)
             ):
                 marks[bar.instrument_id] = MarketEvidence(
@@ -122,12 +135,30 @@ def run_governed_replay(
             mark = marks.get(position.instrument_id)
             if mark is None:
                 continue
+            if simulator.owner_selective:
+                protection = simulator.position_stop_evidence(position.instrument_id, at)
+                position_risk.append(
+                    PositionRiskEvidence(
+                        quantity=position.quantity,
+                        market=mark,
+                        protective_stop=None if protection is None else protection[0],
+                        stop_available_at_utc=None if protection is None else protection[1],
+                    )
+                )
+                held_gross += position.quantity * mark.price
+                if protection is not None:
+                    planned += position.quantity * max(Decimal(0), mark.price - protection[0])
+                continue
             stops = [
                 order
                 for order in simulator.active_orders_snapshot(position.instrument_id)
                 if order.order_type == OrderType.STOP_MARKET
                 and order.remaining_quantity == position.quantity
                 and not order.stop_triggered
+                and (
+                    not simulator.causal_session_handling
+                    or order.earliest_executable_time_utc <= at
+                )
             ]
             stop = stops[0] if len(stops) == 1 else None
             position_risk.append(
@@ -135,7 +166,9 @@ def run_governed_replay(
                     quantity=position.quantity,
                     market=mark,
                     protective_stop=None if stop is None else stop.stop_price,
-                    stop_available_at_utc=None if stop is None else stop.accepted_at_utc,
+                    stop_available_at_utc=None
+                    if stop is None
+                    else simulator.protection_risk_available_at(stop),
                 )
             )
             held_gross += position.quantity * mark.price
@@ -144,9 +177,21 @@ def run_governed_replay(
         peaks[0] = max(peaks[0], held_gross)
         peaks[1] = max(peaks[1], planned)
 
+        if batch.is_warmup and observe_warmup is not None:
+            observe_warmup(batch)
         proposals = () if batch.is_warmup else propose(batch)
+        if simulator.governed_intraday:
+            current = loss_monitor.state()
+            if current != loss_state:
+                transitions.append(current)
+                loss_state = current
         if not proposals:
             continue
+        if simulator.causal_session_handling and any(
+            proposal.intent.earliest_executable_time_utc < batch.earliest_executable_time_utc
+            for proposal in proposals
+        ):
+            raise OrderExecutionError("Governed intent precedes the batch execution cutoff.")
         outcomes = simulator.submit_pretrade_batch(
             proposals,
             policy=policy,
@@ -180,10 +225,18 @@ def run_governed_replay(
 
     simulator.finish_governed_entries(at=at)
     return GovernedReplayResult(
+        schema_version="1.3.0"
+        if simulator.governed_intraday
+        else "1.2.0"
+        if simulator.owner_selective
+        else "1.1.0"
+        if simulator.causal_session_handling
+        else "1.0.0",
         policy_sha256=fingerprint(policy),
         execution_policy_sha256=simulator.policy.policy_digest(),
         observation_sha256=input_hash.hexdigest(),
         batches=count,
+        intraday_rollover_blocked=simulator.intraday_rollover_failed,
         decisions=tuple(decisions),
         final_loss=loss_monitor.state(),
         loss_transitions=tuple(transitions),

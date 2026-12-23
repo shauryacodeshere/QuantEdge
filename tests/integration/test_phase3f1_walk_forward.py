@@ -369,3 +369,20 @@ def test_authoritative_walk_rejects_before_folds_replay(tmp_path):
     for action in (run_walk, inspect_walk):
         with pytest.raises(BacktestGovernanceError, match="governed warehouse"):
             action(registry, authoritative, inputs, base, EmaSwingTrendFollowing)
+
+
+def test_governed_warehouse_policies_cannot_use_legacy_walk_executor(tmp_path):
+    from quantedge.backtesting import BacktestGovernanceError
+
+    _, spec, inputs, base = fixture(tmp_path / "walk")
+    accounting = spec.experiment.replay.accounting_policy.model_copy(
+        update={"owner_selective_lots": True}
+    )
+    replay = spec.experiment.replay.model_copy(update={"accounting_policy": accounting})
+    request = spec.model_copy(
+        update={"experiment": spec.experiment.model_copy(update={"replay": replay})}
+    )
+    registry = WalkRegistry(tmp_path / "blocked-governed.sqlite")
+    for action in (run_walk, inspect_walk):
+        with pytest.raises(BacktestGovernanceError, match="explicit synthetic warehouse"):
+            action(registry, request, inputs, base, EmaSwingTrendFollowing)

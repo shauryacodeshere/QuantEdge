@@ -48,6 +48,8 @@ from quantedge.portfolio.equity_history import (
 )
 from quantedge.portfolio.fees import TransactionCostBreakdown, TransactionCostEngine
 from quantedge.portfolio.position_ledger import (
+    AcquisitionLot,
+    PositionActionType,
     PositionLedger,
     PositionLedgerEntry,
     PositionState,
@@ -68,6 +70,8 @@ class AccountingPolicy(BaseModel):
     schema_version: str = Field(default="1.0.0", min_length=1)
     portfolio_id: str = Field(default="qe_portfolio_01", min_length=1)
     currency: str = Field(default=INR_CURRENCY)
+    owner_selective_lots: bool = Field(default=False, exclude_if=lambda value: not value)
+    owner_selective_products: bool = Field(default=False, exclude_if=lambda value: not value)
     initial_capital: Decimal = Field(default=Decimal("1000000.00"), gt=Decimal("0"))
     default_product_type: ProductType = Field(default=ProductType.DELIVERY)
     holding_intent: HoldingIntent = Field(default=HoldingIntent.POSITIONAL_DELIVERY)
@@ -101,6 +105,11 @@ class AccountingPolicy(BaseModel):
 
     @model_validator(mode="after")
     def _validate_product_consistency(self) -> AccountingPolicy:
+        if self.owner_selective_products and (
+            not self.owner_selective_lots
+            or self.intraday_eod_policy != IntradayEodPolicy.FORCE_LIQUIDATE_AT_ELIGIBLE_BAR
+        ):
+            raise ValueError("Mixed products require owner-selective lots and explicit square-off.")
         if (
             self.default_product_type == ProductType.INTRADAY
             and self.holding_intent == HoldingIntent.POSITIONAL_DELIVERY
@@ -212,6 +221,24 @@ class AtomicFillOutcome(BaseModel):
     position_entry: PositionLedgerEntry | None = Field(default=None)
 
 
+class OwnerPositionAccounting(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    instrument_id: str
+    strategy_id: str
+    product_type: ProductType
+    quantity: int
+    reserved_sell_quantity: int
+    remaining_cost: Decimal
+    remaining_acquisition_fees: Decimal
+    gross_realized_pnl: Decimal
+    net_realized_pnl: Decimal
+    gross_unrealized_pnl: Decimal | None
+    net_unrealized_pnl: Decimal | None
+    cumulative_fees: Decimal
+    lots: tuple[AcquisitionLot, ...]
+
+
 class AccountingReport(BaseModel):
     """Immutable Phase 2C summary persisted with run metadata & fingerprints."""
 
@@ -227,6 +254,9 @@ class AccountingReport(BaseModel):
     final_available_cash: Decimal
     final_equity_snapshot: PortfolioEquitySnapshot
     final_positions: tuple[PositionState, ...]
+    owner_positions: tuple[OwnerPositionAccounting, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     cash_ledger_entries_count: int = Field(ge=0)
     position_ledger_entries_count: int = Field(ge=0)
     cost_breakdowns_count: int = Field(ge=0)
@@ -277,11 +307,16 @@ class PortfolioAccountant:
             settlement_policy=policy.settlement_policy,
             currency=policy.currency,
         )
-        self._positions = PositionLedger(default_product_type=policy.default_product_type)
+        self._positions = PositionLedger(
+            default_product_type=policy.default_product_type,
+            owner_selective=policy.owner_selective_lots,
+            owner_selective_products=policy.owner_selective_products,
+        )
         self._latest_quotes: dict[str, MarketValuationQuote] = {}
         self._seen_fill_ids: set[str] = set()
         self._cost_breakdowns: list[TransactionCostBreakdown] = []
         self._order_products: dict[str, ProductType] = {}
+        self._order_owners: dict[str, tuple[str, str, OrderSide]] = {}
         self._seeded_initial_equity_offset = Decimal("0.00")
 
         # Bounded recent preview window + full streamed Parquet sink + streaming exact SHA-256.
@@ -349,6 +384,29 @@ class PortfolioAccountant:
     def admitted_order_product(self, order_id: str) -> ProductType | None:
         """Return the product recorded when accounting admitted the order."""
         return self._order_products.get(order_id)
+
+    def admitted_order_owner(self, order_id: str) -> tuple[str, str, OrderSide] | None:
+        return self._order_owners.get(order_id)
+
+    def _validate_order_owner(
+        self, order_id: str, strategy_id: str | None, product_type: ProductType
+    ) -> None:
+        if self._policy.owner_selective_lots:
+            if (
+                not strategy_id
+                or not strategy_id.strip()
+                or (
+                    not self._policy.owner_selective_products
+                    and product_type != ProductType.DELIVERY
+                )
+            ):
+                raise PortfolioValidationError(
+                    "Owner-selective admission requires a supported product and an owner."
+                )
+            if order_id in self._order_owners:
+                raise PortfolioReconciliationError("Duplicate owner-selective order identity.")
+        elif strategy_id is not None:
+            raise PortfolioValidationError("Owner-selective accounting is disabled.")
 
     def position_for(self, instrument_id: str) -> int:
         """Return authoritative held shares for `instrument_id`."""
@@ -442,8 +500,10 @@ class PortfolioAccountant:
         limit_price: Decimal | None,
         product_type: ProductType,
         at_utc: datetime,
+        strategy_id: str | None = None,
     ) -> Decimal:
         """Validate exposure/cash caps and reserve buy cash atomically before admission."""
+        self._validate_order_owner(order_id, strategy_id, product_type)
         trading_date = at_utc.astimezone(IST).date()
         reserve_amt = self.estimate_buy_reservation(
             instrument_id=instrument_id,
@@ -505,6 +565,8 @@ class PortfolioAccountant:
             at_utc=at_utc,
         )
         self._order_products[order_id] = product_type
+        if strategy_id is not None:
+            self._order_owners[order_id] = (strategy_id, instrument_id, OrderSide.BUY)
         self._orders_admitted += 1
         return reserve_amt
 
@@ -518,8 +580,10 @@ class PortfolioAccountant:
         at_utc: datetime,
         reservation_key: str | None = None,
         allow_shared_group: bool = False,
+        strategy_id: str | None = None,
     ) -> None:
         """Reserve long inventory before admitting a SELL order."""
+        self._validate_order_owner(order_id, strategy_id, product_type)
         try:
             self._positions.reserve_for_sell(
                 instrument_id=instrument_id,
@@ -527,11 +591,15 @@ class PortfolioAccountant:
                 quantity=quantity,
                 at_utc=at_utc,
                 allow_shared_group=allow_shared_group,
+                strategy_id=strategy_id,
+                product_type=product_type if self._policy.owner_selective_products else None,
             )
         except InsufficientInventoryError:
             self._orders_rejected_admission += 1
             raise
         self._order_products[order_id] = product_type
+        if strategy_id is not None:
+            self._order_owners[order_id] = (strategy_id, instrument_id, OrderSide.SELL)
         self._orders_admitted += 1
 
     def release_order_reservations(
@@ -543,8 +611,14 @@ class PortfolioAccountant:
         at_utc: datetime,
         reservation_key: str | None = None,
         remaining_group_qty: int = 0,
+        strategy_id: str | None = None,
     ) -> None:
         """Release cash or share reservations when an order cancels, expires, or terminates."""
+        if self._policy.owner_selective_lots and (
+            not strategy_id
+            or self._order_owners.get(order_id) != (strategy_id, instrument_id, side)
+        ):
+            raise PortfolioReconciliationError("Reservation release disagrees with admitted owner.")
         if side == OrderSide.BUY:
             self._cash.release_buy_reservation(
                 order_id=order_id, instrument_id=instrument_id, at_utc=at_utc
@@ -554,6 +628,10 @@ class PortfolioAccountant:
                 instrument_id=instrument_id,
                 reservation_key=reservation_key or order_id,
                 remaining_quantity=remaining_group_qty,
+                strategy_id=strategy_id,
+                product_type=self.admitted_order_product(order_id)
+                if self._policy.owner_selective_products
+                else None,
                 at_utc=at_utc,
             )
 
@@ -639,6 +717,7 @@ class PortfolioAccountant:
         remaining_group_sell_qty: int | None = None,
         raise_on_failure: bool = True,
         reservation_only: bool = False,
+        strategy_id: str | None = None,
         _fault_injection_hook: Callable[[str], None] | None = None,
     ) -> AtomicFillOutcome:
         """Atomically compute fees and commit cash & position updates with full rollback."""
@@ -650,6 +729,15 @@ class PortfolioAccountant:
             return AtomicFillOutcome(accepted=False, adjusted_quantity=0, rejection_reason=msg)
 
         prod = product_type or self._order_products.get(order_id, self._policy.default_product_type)
+        if self._policy.owner_selective_lots and (
+            not strategy_id
+            or self._order_owners.get(order_id) != (strategy_id, instrument_id, side)
+            or self.admitted_order_product(order_id) != prod
+        ):
+            message = "Fill ownership differs from admission evidence."
+            if raise_on_failure:
+                raise PortfolioReconciliationError(message)
+            return AtomicFillOutcome(accepted=False, adjusted_quantity=0, rejection_reason=message)
         trading_date = at_utc.astimezone(IST).date()
 
         effective_qty = quantity
@@ -748,6 +836,7 @@ class PortfolioAccountant:
                 at_utc=at_utc,
                 reservation_key=reservation_key or order_id,
                 remaining_group_sell_qty=remaining_group_sell_qty,
+                strategy_id=strategy_id,
             )
             if _fault_injection_hook is not None:
                 _fault_injection_hook("after_position")
@@ -811,7 +900,7 @@ class PortfolioAccountant:
             open_pos = [
                 p
                 for p in self._positions.open_positions()
-                if p.product_type == ProductType.INTRADAY
+                if any(lot.product_type == ProductType.INTRADAY for lot in p.open_lots)
             ]
             if open_pos:
                 self._intraday_eod_rejections += 1
@@ -837,7 +926,9 @@ class PortfolioAccountant:
                 "IntradayEodPolicy.CONVERT_TO_DELIVERY_AND_RECONCILE is unsupported in Phase 2C."
             )
         open_pos = [
-            p for p in self._positions.open_positions() if p.product_type == ProductType.INTRADAY
+            p
+            for p in self._positions.open_positions()
+            if any(lot.product_type == ProductType.INTRADAY for lot in p.open_lots)
         ]
         if not open_pos:
             return
@@ -1227,6 +1318,7 @@ class PortfolioAccountant:
             "costs_len": len(self._cost_breakdowns),
             "costs_hasher": self._costs_hasher.copy(),
             "order_products": dict(self._order_products),
+            "order_owners": dict(self._order_owners),
             "latest_quotes": dict(self._latest_quotes),
             "orders_admitted": self._orders_admitted,
             "orders_rejected_admission": self._orders_rejected_admission,
@@ -1250,6 +1342,9 @@ class PortfolioAccountant:
         hasher_snap: Any = snapshot["costs_hasher"]
         self._costs_hasher = hasher_snap.copy()
         self._order_products = dict(cast(dict[str, ProductType], snapshot["order_products"]))
+        self._order_owners = dict(
+            cast(dict[str, tuple[str, str, OrderSide]], snapshot.get("order_owners", {}))
+        )
         self._latest_quotes = dict(cast(dict[str, MarketValuationQuote], snapshot["latest_quotes"]))
         self._orders_admitted = cast(int, snapshot["orders_admitted"])
         self._orders_rejected_admission = cast(int, snapshot["orders_rejected_admission"])
@@ -1277,6 +1372,87 @@ class PortfolioAccountant:
                 f"cumulative_transaction_costs ({self._cash.cumulative_transaction_costs})."
             )
         self._reconciliation_checks_passed += 1
+
+    def _owner_positions(
+        self, snapshot: PortfolioEquitySnapshot
+    ) -> tuple[OwnerPositionAccounting, ...]:
+        if not self._policy.owner_selective_lots:
+            return ()
+        groups: dict[tuple[str, str, ProductType], list[PositionLedgerEntry]] = {}
+        for row in self._positions.entries:
+            if row.action not in {PositionActionType.BUY_FILL, PositionActionType.SELL_FILL}:
+                continue
+            if row.strategy_id is None:
+                raise PortfolioReconciliationError("Owner report contains an unattributed fill.")
+            groups.setdefault((row.instrument_id, row.strategy_id, row.product_type), []).append(
+                row
+            )
+        rows = []
+        cumulative_value: dict[str, Decimal] = {}
+        for (name, owner, product), entries in sorted(groups.items()):
+            lots = tuple(
+                lot
+                for lot in self._positions.get_position(name).open_lots
+                if lot.strategy_id == owner and lot.product_type == product
+            )
+            quantity = sum(lot.remaining_qty for lot in lots)
+            if quantity != sum(row.quantity_delta for row in entries):
+                raise PortfolioReconciliationError(
+                    "Owner report lots differ from recognized fills."
+                )
+            cost = sum((lot.remaining_cost_ex_fees for lot in lots), Decimal(0))
+            fees = sum((lot.remaining_fees for lot in lots), Decimal(0))
+            quote = self._latest_quotes.get(name)
+            value: Decimal | None = Decimal(0)
+            if quantity:
+                if quote is None or quote.observed_at_utc > snapshot.snapshot_time_utc:
+                    value = None
+                else:
+                    previous = cumulative_value.get(name, Decimal(0))
+                    current = previous + quote.price * quantity
+                    cumulative_value[name] = current
+                    value = round_inr(current) - round_inr(previous)
+            rows.append(
+                OwnerPositionAccounting(
+                    instrument_id=name,
+                    strategy_id=owner,
+                    product_type=product,
+                    quantity=quantity,
+                    reserved_sell_quantity=(
+                        self._positions.reserved_for_owner(name, owner) if quantity else 0
+                    ),
+                    remaining_cost=cost,
+                    remaining_acquisition_fees=fees,
+                    gross_realized_pnl=sum(
+                        (row.realized_gross_pnl_delta for row in entries), Decimal(0)
+                    ),
+                    net_realized_pnl=sum(
+                        (row.realized_net_pnl_delta for row in entries), Decimal(0)
+                    ),
+                    gross_unrealized_pnl=None if value is None else value - cost,
+                    net_unrealized_pnl=None if value is None else value - cost - fees,
+                    cumulative_fees=sum((row.fees for row in entries), Decimal(0)),
+                    lots=lots,
+                )
+            )
+        if (
+            sum(row.net_realized_pnl for row in rows) != snapshot.net_realized_pnl
+            or sum(row.gross_realized_pnl for row in rows) != snapshot.gross_realized_pnl
+            or sum(row.cumulative_fees for row in rows) != snapshot.cumulative_transaction_costs
+            or (
+                snapshot.valuation_complete
+                and (
+                    sum(row.net_unrealized_pnl or Decimal(0) for row in rows)
+                    != snapshot.net_unrealized_pnl
+                    or sum(row.gross_unrealized_pnl or Decimal(0) for row in rows)
+                    != snapshot.gross_unrealized_pnl
+                )
+            )
+        ):
+            raise PortfolioReconciliationError(
+                "Owner P&L and charges differ from portfolio accounting."
+            )
+        return tuple(rows)
 
     def build_report(
         self,
@@ -1341,6 +1517,14 @@ class PortfolioAccountant:
             equity_snapshots_emitted=self._equity_snapshot_count,
         )
         return AccountingReport(
+            schema_version=(
+                "1.2.0"
+                if self._policy.owner_selective_products
+                else "1.1.0"
+                if self._policy.owner_selective_lots
+                else "1.0.0"
+            ),
+            owner_positions=self._owner_positions(snap),
             portfolio_id=self._policy.portfolio_id,
             currency=self._policy.currency,
             initial_capital=self._policy.initial_capital,

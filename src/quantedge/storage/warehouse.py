@@ -942,6 +942,40 @@ class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore):
             quarantined_rows_written=flagged_df.height if quarantine_record else 0,
         )
 
+    def verify_sealed_manifests(
+        self, *, dataset_id: str, dataset_version: str
+    ) -> tuple[FileManifest, ...]:
+        """Read and checksum the complete committed manifest set without resealing."""
+        with self._catalog.writer_lock():
+            snap = self._catalog.get_dataset_snapshot(dataset_id, dataset_version)
+            if (
+                snap is None
+                or snap.lifecycle_state != DatasetLifecycleState.SEALED
+                or snap.health_state != DatasetHealthState.HEALTHY
+            ):
+                raise WarehouseQueryError("Expected a SEALED and HEALTHY dataset snapshot.")
+            if self._catalog.list_staging_batches(
+                dataset_id=dataset_id, dataset_version=dataset_version
+            ) or self._catalog.list_manifests(
+                dataset_id=dataset_id,
+                dataset_version=dataset_version,
+                publication_states=(PublicationState.STAGING,),
+            ):
+                raise WarehouseQueryError("The sealed snapshot has unresolved STAGING writes.")
+            manifests = self._catalog.list_manifests(
+                dataset_id=dataset_id,
+                dataset_version=dataset_version,
+                publication_states=(PublicationState.COMMITTED,),
+            )
+            if (
+                not manifests
+                or snap.manifest_count != len(manifests)
+                or snap.snapshot_digest != _compute_snapshot_digest(manifests)
+            ):
+                raise WarehouseCorruptionError("Sealed snapshot manifest identity drift.")
+            self._verify_query_target_files(manifests, integrity_mode=IntegrityCheckMode.CHECKSUM)
+            return tuple(sorted(manifests, key=lambda row: row.relative_path))
+
     def seal_dataset(self, *, dataset_id: str, dataset_version: str) -> DatasetSnapshot:
         """Verify integrity of all committed manifests and freeze dataset as `SEALED`."""
         safe_id = validate_safe_token(dataset_id, field_name="dataset_id")

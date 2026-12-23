@@ -54,6 +54,7 @@ from quantedge.backtesting.replay import (
     ReplayCounters,
     TimeBoundedStrategyContext,
     iter_chronological_batches,
+    strategy_configuration_registry,
     validate_replay_dataset_and_files,
 )
 from quantedge.backtesting.run_store import BacktestRunStore
@@ -567,7 +568,11 @@ def run_backtest_replay(
         )
 
     try:
-        strategy.validate_configuration(registry=registry)
+        strategy.validate_configuration(
+            registry=strategy_configuration_registry(
+                registry, instruments=config.instrument_ids, at=config.start_time_utc
+            )
+        )
     except StrategyError as exc:
         raise BacktestConfigError(f"Strategy configuration invalid: {exc}") from exc
 
@@ -700,6 +705,13 @@ def run_backtest_replay(
     config.require_supported_execution(
         execution_requested=eff_exec_policy is not None or bool(initial_positions),
     )
+
+    if (eff_exec_policy is not None and eff_exec_policy.governed_intraday is not None) or (
+        eff_acct_policy is not None and eff_acct_policy.owner_selective_lots
+    ):
+        raise BacktestGovernanceError(
+            "Governed policies require the explicit synthetic warehouse runner."
+        )
 
     src_identity = resolve_source_identity(repo_root=source_root)
     if config.run_mode == ResearchRunMode.AUTHORITATIVE_BACKTEST and (

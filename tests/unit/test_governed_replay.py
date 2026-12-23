@@ -66,6 +66,10 @@ def governed_fixture(
     policy=None,
     capital=Decimal(10000),
     slippage_reserve=Decimal(25),
+    execution_policy=None,
+    owner_selective_lots=False,
+    accounting_options=None,
+    calendar=None,
 ):
     from quantedge.portfolio import (
         AccountingPolicy,
@@ -78,7 +82,11 @@ def governed_fixture(
 
     book = PortfolioAccountant(
         policy=AccountingPolicy(
-            initial_capital=capital, portfolio_id=PORTFOLIO, slippage_reserve_bps=slippage_reserve
+            initial_capital=capital,
+            portfolio_id=PORTFOLIO,
+            slippage_reserve_bps=slippage_reserve,
+            owner_selective_lots=owner_selective_lots,
+            **(accounting_options or {}),
         ),
         sizing_policy=PositionSizingPolicy(max_single_position_pct=Decimal(1))
         if capital != 10000
@@ -88,7 +96,7 @@ def governed_fixture(
         ),
         opened_at_utc=OPEN,
     )
-    calendar = ExchangeCalendar.from_entries(calendar_entries())
+    calendar = calendar or ExchangeCalendar.from_entries(calendar_entries())
     policy = policy or complete_policy()
     monitor = LossMonitor.initialize(
         path,
@@ -98,6 +106,7 @@ def governed_fixture(
         calendar=calendar,
     )
     sim = OhlcExecutionSimulator(
+        policy=execution_policy,
         accountant=book,
         loss_monitor=monitor,
         governed_policy=policy,

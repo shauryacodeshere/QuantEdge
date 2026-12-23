@@ -544,3 +544,127 @@ F6 covers delayed closing observations and session handling. F8 covers persisten
 The release covers research with synthetic data. Authoritative real-data execution, real ingestion and archival, paper trading and live trading remain gated.
 
 Release verification passed with 453 offline tests in 57.28 seconds and 12 focused operational-gate checks. Ruff lint and formatting across 233 files, Mypy across 140 source files, offline lock verification and installation, and Git whitespace checks passed. The full suite emitted the existing Joblib core-detection warning. The CLI reported v0.8.0 and the expected phase. Local health-check confirmed research mode with real ingestion and archival disabled. The release review covered 53 files, including the existing audit work. Credentials and local artifacts are excluded, and the Git index is empty at `75733cd`.
+
+## Phase 1C.5E — Global Datafeeds provider evaluation
+
+Located both original owner-supplied spot-index archives and reproduced 2,069 minute rows and 510,107 tick observations. The existing candle inspector matched all 1,875 regular-session slots under an explicit diagnostic timestamp and calendar assumption. Actual session evidence and first availability remain open. The tick scan found 89,137 exact repeats and 382,804 observations beyond the first per timestamp. All price and quantity fields for bid and ask were zero. The samples support index diagnostics and leave tradable-equity and licensing claims unverified.
+
+The comparison records vendor-reported split and bonus adjustments, bulk retention, private ML and VPS use, conditional independent-broker use, paper-trading restrictions, and announcements coverage. At the quoted Nifty50 spot-index minute rate, the undiscounted totals with GST are ₹35,400 for five years, ₹70,800 for ten and ₹113,280 for sixteen. Equity reference and quote samples, formal usage terms and separate equity prices are pending. Phase 1C.5F remains a separate feasibility study with independent raw controls and point-in-time action evidence. [Provider assessment](PROVIDER_READINESS.md)
+
+Offline verification passed with 29 focused tests covering provider evaluation, configuration gates and mocked FYERS integration. The provider capabilities CLI validated the updated matrix, and quote arithmetic and Git whitespace checks passed. The phase changed documentation and matrix configuration only.
+
+## Phase 1C.5F.1 — FYERS reconstruction feasibility and evidence design
+
+Documented conditional split and bonus invertibility, alternative dividend and volume models, and information loss from quantization and complex events. A synthetic quarter-factor example yielded four possible raw ticks for one rounded adjusted price despite a zero adjusted-space round-trip error. The Phase 1B.2 bonus observations support a hypothesis to test. They leave the FYERS factor chain, rounding, dividend formulas and minute-level recoverability unresolved.
+
+A bounded Phase 1C.5F.2 pilot is justified once usage rights, independently licensed raw NSE/BSE equity controls and verified point-in-time corporate actions are available. The design separates daily and minute acceptance and includes execution sensitivity, preserved ambiguous outcomes and independent approval before any raw execution classification. The provider comparison remains open and the current operational gates remain in force. [Feasibility and pilot design](FYERS_RECONSTRUCTION_FEASIBILITY.md)
+
+Offline verification passed with 33 focused tests across corporate-action and reference logic, canonical candle encoding, provider diagnostics, readiness and mocked FYERS behavior. Bounded synthetic arithmetic verified the factors, inverse candidates and round-trip examples. Documentation links and tracked and untracked Git whitespace checks passed.
+
+## Phase 5D.2A — causal session handling and protection latency
+
+Reproduced F6 on the v0.8.0 path. A final minute with a one-second arrival delay produced missing closing evidence and a session-gap entry halt the next day. The opt-in local governed path now carries the verified economic close forward only after timely and complete evidence is processed. It journals staggered marks and conflicts, preserves accepted closes and loss latches, and keeps working protective exits available when new entries are blocked. A late closing candle cannot match orders after the session has closed.
+
+Reproduced the full-bar effect under F9. With a one-second processing offset, a stop submitted 61 seconds after modeled entry first saw an eligible full bar at 120 seconds. The sparse fixture saw its first opportunity at 20,640 seconds despite eligibility at 60 seconds. The simulator records first opportunity availability and processing, respects pending activation in new-entry checks and leaves structural minute-bar and intrabar uncertainty open.
+
+All six benchmark pairs reproduced replay, execution and accounting fingerprints. A timely one-second closing delay preserved the next-day risk baseline. A six-second delay under five seconds of grace blocked the same next-day BUY, while the overnight stop could still execute. Terminal equity was ₹9,879.63 in both cases. Historical v0.8.0 benchmark fixtures and digests remain intact. [Phase 5D.2A benchmark](GOVERNED_EXECUTION_BENCHMARK_5D2A.md)
+
+F6 is fixed within the new governed policy. F9 is partially addressed and F8 remains open. Phase 5D.2B can be scoped separately for owner-selective lots. It still depends on independent review of the governed lifecycle and has no authorization to expand operational trading modes.
+
+Final verification passed with 21 new tests, 103 focused checks and 474 offline tests in 61.31 seconds. Ruff lint and formatting, Mypy across 140 files, offline lock consistency and Git whitespace checks passed. The full suite emitted the existing Joblib core-detection warning. The CLI remains v0.8.0. The health check reported research mode with real ingestion and archival disabled. Paper, live and authoritative execution gates passed regression coverage.
+
+## Phase 5D.2B — owner-selective lot accounting
+
+Reproduced F4 with five legacy shares from A at ₹100 and five from B at ₹120. B's sale of five at ₹130 consumed A's FIFO lot while account-average basis produced ₹100 gross and ₹95.50 net realized P&L. Owner-selective accounting attributes ₹50 gross and ₹45 net to B in that fixture and retains A's ₹500 acquisition basis.
+
+The opt-in local causal delivery path binds orders, acquisitions, sell reservations and charges to the owner. Per-owner FIFO reconciles partial quantities and basis to the portfolio. Different strategies may hold the same instrument and retain separate protection and recovery. Same-owner scale-ins stay gated. Portfolio caps aggregate exposure, while strategy budgets use the verified owner stops. System recovery exits only the owner of the failed protection.
+
+The partial-exit benchmark retained A's five backed shares, exited B in two slices and reconciled terminal equity to ₹10,042.17. The failure-and-recovery case exited B's ten shares while preserving A's stop and the portfolio emergency halt. It reconciled to ₹10,063.16. Replay, execution and accounting fingerprints repeated in both cases. All v0.8.0 and Phase 5D.2A benchmark fingerprints were verified. [Benchmark evidence](GOVERNED_EXECUTION_BENCHMARK_5D2B.md)
+
+Verification passed with nine new tests, 183 focused checks and 483 offline tests in 59.81 seconds. Ruff lint and formatting, Mypy, offline lock consistency, Git whitespace checks, the version command and the research health check passed. The full suite emitted the existing Joblib core-detection warning. F4 is fixed within the verified opt-in scope. F8 and residual F9 remain open. Phase 5D.2C can be reviewed separately for cross-owner emergency coordination. Version remains v0.8.0 and operational gates remain in force.
+
+## Phase 5D.2C — governed intraday execution and coordinated risk reduction
+
+Reproduced the delivery-only governed admission guard and the separate allocation mismatch with a delivery strategy requesting intraday. The opt-in profile now verifies intraday allocation, calendar-relative cutoffs and explicit owner and product reservations. Owners in both products can hold the same instrument under common portfolio exposure limits. Same-owner scale-ins stay gated.
+
+Square-off and authorized emergency commands use owner-specific market exits. They preserve existing marketable reservations and locally roll back failed stop handoffs. Partial fills retain exact owner basis and reservations. Missing or delayed liquidity can leave unresolved holdings, which stop rollover and latch the halt. Phase 5D.2A closing-grace valuation stays separate from executable liquidity.
+
+All six new benchmark pairs reproduced their replay, execution and accounting fingerprints. The unresolved-liquidity case retained five intraday shares and reconciled ₹9,499.41 cash plus ₹510.00 market value to ₹10,009.41 equity. The mixed case retained the delivery owner's backed five-share stop and reconciled to ₹10,008.00. All twelve historical scenarios reproduced their published fingerprints. [Benchmark evidence](GOVERNED_EXECUTION_BENCHMARK_5D2C.md)
+
+Verification completed with 22 new tests, 91 focused checks and 505 offline tests in 58.00 seconds. Ruff lint and formatting, Mypy, offline lock consistency, Git whitespace checks, CLI version and research health checks passed. The existing Joblib core-detection warning remained. F8 and residual F9 remain open. Phase 5D.2D awaits owner review. Version remains v0.8.0 and operational gates remain active.
+
+## Phase 5D.2D — governed warehouse replay and research integration
+
+Reproduced F1 by passing a custom order proposer to authoritative warehouse replay. Rejection occurred before the proposer ran or the result store changed. The experiment and walk-forward authoritative gates also passed. The explicit synthetic research runner now joins verified warehouse and reference inputs to the existing governed simulator and emits a separately versioned result. Signal adapters are bound to current owner, product, instrument, side and cutoff. The simulator retains independent risk admission, matching-time revalidation and owner-specific accounting and execution safeguards.
+
+Verified delivery, intraday and mixed ownership, scoped emergency orders, recovery after failed protection, causal closing grace, inventory-backed strategy exits and terminal failure reporting. The incomplete-valuation and unresolved-exposure outcomes stay visible. Legacy managed strategies, experiment and walk-forward execution cannot use the new governed artifact. The scoped rollout uses stable synthetic cash-equity specifications, zero extra entry-clock delay, verified full sessions, and synthetic fee, settlement and corporate-action coverage evidence.
+
+All nine evaluated benchmark pairs reproduced their complete results. The spoofed-owner case was blocked twice. All 18 earlier scenarios reproduced their three published fingerprints. The mixed-owner case reconciled INR 9,498.40 cash plus INR 500.00 in delivery inventory to INR 9,998.40 equity, with INR 1.60 charges. The delivery case matched an equivalent direct local run's fills, owner positions, reserves and financial balances. [Benchmark evidence](GOVERNED_WAREHOUSE_BENCHMARK_5D2D.md)
+
+Final verification passed with 30 new regressions, 124 focused tests and 535 offline tests in 59.81 seconds. Ruff lint and formatting, Mypy, offline lock checks, Git whitespace, CLI version and research-mode health checks passed. The existing Joblib core-detection warning remained. Package version remains v0.8.0. Authoritative execution, real ingestion and archival, paper and live trading remain gated. F8 remains open for durable execution recovery and broker reconciliation. F9 remains partial for minute-bar latency and sequencing. Ready for independent Phase 5D.3 audit of the synthetic scope.
+
+## Phase 5D.4 — independent audit remediation
+
+Reproduced M1 on independently built two-equity seals. Physical identifiers changed risk context, replay and outer report hashes while execution and accounting matched. The complete verified candle stream now supplies the logical dataset identity. Version 1.1.0 preserves physical custody separately and version 1.0.0 retains its original full-artifact hash.
+
+Reproduced M2 with a one-second-late closing candle in the loss journal and only 13 of 14 eligible warehouse minutes. The bound grace and valuation-age rule now supplies both the simulator and research consumers. Exact-boundary and staggered marks are covered, and matching remains limited to eligible regular-session observations. Reproduced M3 with a future delisting date visible before its announcement. Strategy callbacks now use the observed decision-scoped projection.
+
+Eight independently sealed benchmark pairs reproduced their semantic replay, execution, accounting and result fingerprints. The mixed-product example reconciled INR 9,498.40 cash plus INR 500.00 inventory to INR 9,998.40 equity after INR 1.60 in charges. All 18 published local cases reproduced. The nine Phase 5D.2D executions retained their original execution and accounting fingerprints and the spoofed proposer stayed blocked. The migration explains their replay and result fingerprint changes. [Phase 5D.4 benchmark](GOVERNED_WAREHOUSE_BENCHMARK_5D4.md)
+
+Final verification passed with 21 new regressions, 190 focused tests and 556 offline tests in 68.98 seconds. Ruff lint and formatting, Mypy, offline lock consistency, Git whitespace checks, CLI version and the research health check passed. The existing Joblib core-detection warning remained. L1 and L2 retain their documented behavior. F8 remains open and F9 remains partial. The synthetic scope is ready for targeted independent re-audit. Version remains v0.8.0, with operational and governed research integration gates still enforced.
+
+## Phase 1C.5G — Global Datafeeds local sample foundation
+
+Added authorized local CSV and ZIP decoding for NSE equity minute samples, explicit clock and adjustment provenance, stable instrument mapping and canonical candle candidates. Declared-unadjusted prices remain `UNVERIFIED`. Provider-adjusted prices carry their separate class. Diagnostic reports bind physical source bytes and sorted normalized content. A bounded disk index excludes duplicate keys, records missing verified-grid minutes and compares paired OHLCV factors without holding the sample in memory. The inspection, planning and comparison commands remain outside warehouse publication.
+
+Benchmark 1C.5G.1 matched 112,500 candles per side across 100 synthetic equities and three sessions. All volumes matched. Each symbol had one change from factor 4 to factor 2, with no within-candle inconsistencies or missing intervals. Normalization took 11.18 seconds and comparison took 0.91 seconds, with 259.8 MiB peak process RSS. The fixture exercised 225,000 source rows at about 18,607 rows per second including comparison. Multi-year throughput and licensed equity authenticity remain unverified. [Provider readiness and CLI](PROVIDER_READINESS.md)
+
+Verification passed with 18 new regressions, 38 focused tests and 574 offline tests in 65.62 seconds. Ruff lint and formatting, Mypy and Git whitespace checks passed. The existing Joblib core-detection warning remained. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. The Phase 5D work remains unstaged alongside this phase.
+
+## Phase 1C.5H.1 — Decision-scoped split and bonus research adjustments
+
+Added an independent research view over the existing corporate-action ledger and immutable raw candles. The view requires verified RAW source evidence, observed candle timing and a verified point-in-time inventory of corporate-action revisions. It withholds conflicting, missing, unverified and unsupported evidence. Valid revisions produce exact cumulative price and reciprocal share-volume factors. Original traded prices and observed volume remain in the raw candle. Local manifests pin the methodology, cutoff, sources, revision evidence and candle fingerprints.
+
+The synthetic RELIANCE-equivalent fixture returned price multipliers of 1/4 before the 2017 bonus, 1/2 between the 2017 and 2024 bonuses, and 1 after the 2024 bonus. A 1-for-3 reverse split returned a price multiplier of 3 and an exact share-volume multiplier of 1/3. Later publication, receipt and revisions retained the earlier manifest fingerprint. Vendor-declared unadjusted samples remain unverified.
+
+The bounded benchmark covered 37,500 synthetic minute candles across 100 sessions for one instrument and two bonus events. Adjustment and fingerprinting took 0.77 seconds at about 48,604 candles per second. End-to-end time was 1.11 seconds with 171.7 MiB peak process RSS. The 2,834-byte manifest round-tripped and its fingerprint reproduced across the benchmark runs. [Benchmark script](../scripts/benchmark_phase1c5h1.py)
+
+This phase provides a one-instrument batch research API. Bulk materialization, fractional-volume feature integration, archival reconstruction of missing receipt evidence, unsupported adjustment methodologies and real reference-data verification remain open. Authoritative publication, real ingestion and archival, paper trading and live execution remain gated. Existing execution prices, portfolio accounting and Phase 5D and 1C.5G work are preserved.
+
+Verification passed with 23 new regressions, 52 focused tests and 597 offline tests in 67.44 seconds. Ruff lint and formatting, Mypy across 146 source files and Git whitespace checks passed. The existing Joblib core-detection warning remained.
+
+## Phase 1C.5I.1 — Independent historical equity reconciliation
+
+Added `provider-sample-reconcile` over the existing bounded local sample inspector and session aggregator. The workflow compares compatible OHLCV observations on exact shared intervals, records missing and unresolved intervals separately, and reports corporate-action evidence discrepancies. Complete daily aggregates and native daily candles have their own comparison. Source checksums, explicit conventions and caller-supplied review evidence retain their provenance.
+
+A synthetic minute had a high of ₹106 and a low of ₹94 in one source, versus ₹104 and ₹96 in the other. A ₹105 target and ₹95 stop are both touched in the first source and neither is touched in the second. The daily prices agreed because another minute set both session extrema. This checks threshold reach only. Execution and intrabar ordering remain outside the diagnostic.
+
+The bounded benchmark reconciled 30,000 source minute candles across eight instruments and five sessions. It matched 15,000 minute intervals and 40 daily intervals. Reconciliation and serialization took 0.58 seconds, about 51,428 source candles per second. End-to-end time was 1.54 seconds. Peak RSS including the repeatability check was 300.5 MiB. The deterministic JSON report was 21,965 bytes. [Benchmark script](../scripts/benchmark_phase1c5i1.py)
+
+Independent acquisition and historical reference completeness still need external evidence. The workflow does not approve providers or establish minute accuracy from daily data. It remains bounded to local sample inspection. Phase 1C.5G bulk normalization and all operational gates retain their existing paths.
+
+Verification passed with four new regressions, 31 focused tests and 601 offline tests in 68.46 seconds. Ruff lint and formatting, Mypy across 147 source files and Git whitespace checks passed. The existing Joblib core-detection warning remained.
+
+## Phase 5D.5 — Targeted execution and research integrity verification
+
+The existing Phase 5D.4 corrections for M1–M3 reproduced on the current working tree. No production code changes were required. Two focused regressions cover persisted quality-report custody across different warehouse layouts and decision-scoped suspension and resumption. Phase 1C.5G, 1C.5H.1 and 1C.5I.1 work was preserved.
+
+All 18 historical local benchmark cases reproduced their published replay, execution and accounting fingerprints. All nine original Phase 5D.2D version 1.0.0 artifacts reloaded and matched their stored full-artifact hashes. Current runs for those nine cases matched the published execution and accounting hashes and retained the documented replay-hash migration. The out-of-scope proposer remained blocked. All eight Phase 5D.4 pairs reproduced within the current source identity. Their logical dataset, replay, execution and accounting hashes matched the saved Phase 5D.4 evidence. The semantic hash change relative to that evidence was accounted for by the updated source identity.
+
+The mixed-product case reconciled ₹9,498.40 cash plus ₹500.00 held value to ₹9,998.40 equity. Owner-level net realized and unrealized P&L summed to −₹1.60, equal to transaction charges in the fixture. Delayed close parity retained fills, owner inventory, reservations and terminal equity. Operational gates and the existing accounting logic were preserved.
+
+Scoped v0.9.0 readiness is limited to verified synthetic governed research. F8 durable order and inventory recovery, broker reconciliation and wider research integration remain open. F9 activation and full-bar evidence remain limited by minute-bar sequencing and liquidity uncertainty. Existing L1, L2 and non-IOC reservation limitations continue to apply. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Final verification passed with 143 focused tests and 603 offline tests in 74.68 seconds. Ruff lint and formatting, Mypy across 147 source files, offline lock consistency and Git whitespace checks passed. The existing Joblib core-detection warning remained. The package remains v0.8.0 and the staging index is empty.
+
+## v0.9.0 — Verified Synthetic Research and Governed Execution
+
+The CLI phase is `phase-5d5-verified-synthetic-research-governed-execution`. This checkpoint packages the owner-approved Phase 5D.5 evidence and reviewed development since v0.8.0. It includes synthetic governed warehouse and intraday replay, owner-selective accounting, reservation-aware risk checks and the M1–M3 audit corrections. The local Global Datafeeds CSV and ZIP adapter, independent point-in-time split and bonus research views and cross-source historical OHLCV reconciliation retain their original provenance and verification boundaries.
+
+Phase 5D.5 verified historical benchmark compatibility, logical versus physical warehouse custody, causal final-candle valuation and lifecycle visibility. Historical benchmark records retain their original versions and hashes. The released execution scope is synthetic. Real-market profitability, predictive performance and production readiness remain unverified.
+
+F8 leaves durable order, fill, reserve and owner-inventory recovery, broker reconciliation and wider research-runner integration open. F9 retains exposure before protection activates, unavailable intrabar ordering and uncertain executable liquidity. L1 retains the zero extra warehouse entry delay constraint. L2 retains first-qualifying-seller DP fee attribution. Non-IOC reservation surplus remains separately deferred. [Risk and execution matrix](RISK_EXECUTION_MATRIX.md)
+
+External prerequisites include licensed independent RAW historical equity observations, explicit retention and processing rights, and verified calendars, instrument lifecycle records, corporate actions and historical constituents. FYERS adjusted history and restrictions on paper trading, private forward-testing and direct cross-broker use remain in force. Global Datafeeds claims and local sample consistency leave formal licensing and independently verified equity authenticity open. Upstox and NSE enquiries remain pending. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md)
+
+Release verification passed with 603 offline tests in 75.67 seconds and 25 focused safety checks. Ruff lint and formatting, Mypy across 147 source files, offline lock validation and installation, and Git whitespace checks passed. The existing Joblib core-detection warning remained. The CLI reported v0.9.0. A local health check confirmed research mode with real ingestion and archival disabled. The release review covers 71 project files and excludes credentials, vendor datasets, generated artifacts and runtime state.
