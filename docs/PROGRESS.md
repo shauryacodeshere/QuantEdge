@@ -668,3 +668,92 @@ F8 leaves durable order, fill, reserve and owner-inventory recovery, broker reco
 External prerequisites include licensed independent RAW historical equity observations, explicit retention and processing rights, and verified calendars, instrument lifecycle records, corporate actions and historical constituents. FYERS adjusted history and restrictions on paper trading, private forward-testing and direct cross-broker use remain in force. Global Datafeeds claims and local sample consistency leave formal licensing and independently verified equity authenticity open. Upstox and NSE enquiries remain pending. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md)
 
 Release verification passed with 603 offline tests in 75.67 seconds and 25 focused safety checks. Ruff lint and formatting, Mypy across 147 source files, offline lock validation and installation, and Git whitespace checks passed. The existing Joblib core-detection warning remained. The CLI reported v0.9.0. A local health check confirmed research mode with real ingestion and archival disabled. The release review covers 71 project files and excludes credentials, vendor datasets, generated artifacts and runtime state.
+
+## Phase 5D.6A — Durable synthetic execution journal
+
+Implemented an opt-in SQLite execution journal from the published v0.9.0 checkpoint at `0f51bfb`. A committed event binds the typed command, deterministic receipt, prior digest and durable head. Recovery uses fresh governed execution, accounting and loss-monitor projections. It verifies commands and receipts throughout the committed prefix and reconciles working reservations against the cash and position ledgers. Earlier replay artifacts and their fingerprints retain their existing contracts.
+
+Process-exit tests cover both sides of commit. A failed pre-commit write restores the prior reservation and allows the exact synthetic event to be processed once. An exit after commit restores the partial fill, charge and five-share protective reservation and reuses the durable receipt on retry. The focused cases also verify a partial protective exit, exact fill-notification deduplication, contradictory evidence, truncated journals, stale writers and emergency recovery. A committed uncertain-submission identity stays unresolved under an emergency halt. Existing protective exits remain eligible through the simulator. The journal supplies no broker dispatch, fill ingestion or resend path.
+
+The bounded benchmark recovered 250 committed events with one open five-share position and its backed stop. Persistence took 0.51 seconds and verified recovery took 0.33 seconds, about 765 events per second. Peak process RSS was 131.5 MiB. The checkpointed SQLite file was 1,097,728 bytes after the exit. A resumed protective exit produced a second fill and terminal equity of ₹9,955.91. A second recovery and retry reproduced the committed result. [Benchmark script](../scripts/benchmark_phase5d6a.py)
+
+F8 remains open for broker acknowledgments and reconciliation, external fill handling, recovery integration in other runners, and checkpointing for long journals. The local integrity chain requires an intact SQLite file and provides no external exactly-once guarantee. F9 and operational gates retain their existing scope. [Risk and execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Final verification passed with 14 new journal regressions, 66 focused tests and 617 offline tests in 73.80 seconds. Ruff lint and formatting, Mypy across 149 source files and Git whitespace checks passed. The existing Joblib core-count warning remained. Package version remains v0.9.0.
+
+## Phase 5D.6B — Broker-independent reconciliation foundation
+
+Added provider-independent broker order, fill, position and funds evidence to the opt-in durable synthetic journal. Complete account snapshots bind identity, history, cutoffs and pagination. Reports distinguish verified matches, timing differences, unknown orders, missed and duplicate fills, and inconsistent inventory or balances. The persisted synthetic submission marker survives a lost acknowledgment and carries no resend capability.
+
+A recovery trial takes retained causal observations and reconstructs the fills through governed matching. Verified execution and accounting receipts commit together. A conflicting cash balance rolls back the trial and leaves the prior gate closed. The synthetic lost-acknowledgment and partial-fill scenarios reproduce uninterrupted cash, inventory, reservations, fees and equity. Stale snapshots, missing pages, unknown orders and contradictory evidence block new exposure. Existing protective stops and the emergency halt remain effective.
+
+The bounded benchmark reconciled a two-page synthetic snapshot and recovered two fills across 100 retained observations. Snapshot assessment took 1.33 ms, verified recovery and commit took 106 ms, and reopening and re-verifying took 119 ms. Peak process RSS was 137.6 MiB and the local journal was 147,456 bytes. Terminal equity was ₹9,955.91. [Benchmark](../scripts/benchmark_phase5d6b.py)
+
+F8 remains open for real adapter authentication and acknowledgment handling, broker clearing and correction semantics, operator reconciliation, and integration with other runners. This phase needs full synthetic history and retained market observations, and cannot repair fills for already-consumed cutoffs. No broker connectivity, paper or live execution, position repair, or external exactly-once guarantee is enabled. [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Final verification passed with 13 new broker reconciliation regressions, 72 focused tests and 630 offline tests in 77.62 seconds. Ruff lint and formatting, Mypy across 151 source files and Git whitespace checks passed. The existing Joblib core-count warning remained. The package version is v0.9.0 and the staging index is unchanged.
+
+## Phase 5D.6C — Durable governed warehouse recovery
+
+Added opt-in decision journaling to the sealed synthetic governed warehouse runner. The journal binds the exact physical seal, logical dataset, configuration, strategy, reference and execution inputs. It records processed cutoffs, intent identities, feature and signal digests, strategy diagnostics and financial execution receipts. Recovery recreates the committed prefix in a disposable projection, verifies each receipt, reconciles independently supplied synthetic broker evidence at the recovered cutoff, then advances under the existing risk and order lifecycle. A process lease prevents concurrent ownership. Completed results retain their existing artifact format.
+
+Eight forced process exits covered strategy processing, entry reservation, partial fills, stop installation, both sides of a transaction commit, session rollover and an emergency halt. Recovered and uninterrupted results matched including orders, fills, owner inventory, reserves, fees, equity, feature and strategy evidence, and replay, execution, accounting and result fingerprints. The recovery path rejected changed configuration, strategy or physical seals, a truncated journal, a rehashed contradictory receipt, incomplete broker pages, mismatched funds and concurrent access.
+
+The bounded benchmark used six synthetic sessions, 84 candles and 90 decision cutoffs. The uninterrupted journaled run took 0.48 seconds. Recovery and continuation took 0.35 seconds, with 177.0 MiB peak process RSS across the workload and a 454,656-byte checkpointed SQLite journal. The recovered five-share partial entry and subsequent authorized emergency exit reconciled to ₹9,979.90 terminal equity after ₹20.10 in charges. [Benchmark](../scripts/benchmark_phase5d6c.py)
+
+This scope requires trusted deterministic signal strategies, built-in intent routing, local POSIX storage and the original physical seal. It rejects broker discrepancies requiring correction. Recovery replays the committed prefix. Long-journal checkpointing, actual broker connectivity, managed and other research-runner integration and paper or live operation remain outside this phase. [Risk and execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Final verification passed with 16 new warehouse recovery regressions and 646 offline tests in 83.41 seconds. Ruff lint and formatting, Mypy across 153 source files, and Git whitespace checks passed. The existing Joblib core-count warning remained. The package stays at v0.9.0 and the staging index is unchanged.
+
+## Phase 5D.6D — Verified durable execution checkpoints
+
+Added additive, transactional checkpoints for the synthetic local journal and opt-in governed warehouse runner. Local recovery restores typed economic and execution state, verifies the original event chain, and replays the committed suffix. The warehouse runner reconstructs strategy and feature state from the original sealed input and verifies the regenerated state at the checkpoint. Both paths preserve the original receipts and halt, accounting and reservation rules. Broker evidence remains mandatory at the respective resume boundaries. No historical replay artifact migration is needed.
+
+The bounded local benchmark used separate recovery workers and eight suffix events per journal. Both paths matched accounting and execution fingerprints, reserved five shares for protection and recovered ₹9,998.80 equity at each size. Checkpoint size below is the JSON payload. Peak RSS includes process imports and final fingerprint verification.
+
+| Journal events | Full recovery | Checkpoint recovery | Checkpoint creation | Payload | Peak RSS full / checkpoint |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 | 43.1 ms | 18.8 ms | 1.45 ms | 19,639 B | 138.3 / 138.3 MiB |
+| 120 | 154.2 ms | 19.4 ms | 1.50 ms | 19,641 B | 138.9 / 138.8 MiB |
+| 300 | 432.3 ms | 21.7 ms | 1.44 ms | 19,641 B | 140.1 / 139.8 MiB |
+
+The benchmark used one open position with stable repeated marks. More fills or changed equity observations can increase checkpoint size and creation cost. Local recovery still reads the original chain. Warehouse restoration still reprocesses all committed observations and the local timings do not quantify warehouse recovery. No pruning, real broker connectivity or wider research-runner integration was introduced. F8 and F9 retain their remaining restrictions. [Benchmark](../scripts/benchmark_phase5d6d.py) · [Risk and execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Verification passed with 663 offline tests, including 17 new checkpoint cases. The tests reproduced checkpoint and full-history accounting, recovery after process exits on either side of each checkpoint commit, and fail-closed behavior for contradictory checkpoints and missing original events. Broker reconciliation, paper and live restrictions, and existing authoritative research, ingestion and archival gates remained enforced. Ruff lint and formatting, Mypy across 154 source files, offline lock consistency, and tracked and untracked Git whitespace checks passed. The existing Joblib core-count warning remained. Package version remains v0.9.0, HEAD remains `0f51bfb` and the staging index is empty.
+
+## Phase 5D.8 — Independent recovery audit remediation
+
+Reproduced a same-cutoff emergency identity collision, a regressing broker observation accepted after checkpoint restore, an open order with an executed quantity, and a fill from an unknown order listed as a missed fill. A re-sealed checkpoint with its daily fee accrual removed charged a second ₹15 for the same instrument and day. Local recovery also accepted a journal switched to rollback mode or reached through a hardlinked database. A completed warehouse journal returned its result while ignoring a supplied resume snapshot.
+
+M1 now binds liquidation and scope while retaining exact legacy retries. M2 enforces both source clocks and prevents a cached response from renewing freshness. M3 separates unrecognized fills from recoverable entries and their causally linked protective stops. LM1 validates historical accounting deltas and rebuilds fee accruals before checkpoint use. A full-chain mode compares all saved checkpoints with recomputed state. L1 enforces WAL and file or lease ownership checks. L3 adds defining-module provenance with imported helpers and closure values still outside that binding. L4 explicitly rejects resume snapshots for completed journals.
+
+Independent two-sale fixtures reproduced identical execution and accounting under uninterrupted, checkpointed and full-chain paths. The first delivery sale charged ₹15 DP and the second charged ₹0. Four fills left ₹9,929.52 cash and equity, with ₹931.92 unsettled, ₹8,997.60 available and ₹20.48 in charges. A re-sealed checkpoint with the DP accrual removed and a checkpoint with a modified historical ledger entry were rejected.
+
+All four synthetic recovery benchmarks completed. The 250-event local journal recovered in 315 ms and ended at ₹9,955.91. The 100-bar broker case recovered two fills and committed in 99 ms, with the same final equity. The six-session warehouse case recovered and continued in 329 ms across 90 decision cutoffs, with ₹20.10 charges and ₹9,979.90 equity. Peak process RSS was 139.7, 139.0 and 182.6 MiB respectively.
+
+| Local journal events | Full-chain audit | Checkpoint recovery | Creation | Peak RSS full / checkpoint |
+| ---: | ---: | ---: | ---: | ---: |
+| 30 | 49.9 ms | 20.7 ms | 2.34 ms | 138.7 / 138.6 MiB |
+| 120 | 157.1 ms | 28.0 ms | 1.54 ms | 139.1 / 138.9 MiB |
+| 300 | 372.7 ms | 42.9 ms | 1.47 ms | 139.9 / 139.9 MiB |
+
+The local benchmark compared the same synthetic histories and verified identical fingerprints under both modes. Each checkpoint had eight suffix events and a payload of about 19.6 kB. The full-chain column includes checkpoint verification. Warehouse recovery retains its strategy and feature replay cost. [Benchmark](../scripts/benchmark_phase5d6d.py) · [Risk and execution matrix](RISK_EXECUTION_MATRIX.md)
+
+
+Verification passed with 680 offline tests in 91.97 seconds, including 17 new audit regressions. The 37-test remediation and warehouse run and the 67-test configuration, CLI, governed warehouse and historical compatibility run passed. Ruff lint and formatting, Mypy across 154 source files, offline lock consistency, and tracked and untracked Git whitespace checks passed. The existing Joblib physical-core warning remained. Package version remains v0.9.0 at HEAD `0f51bfb` with an empty staging index.
+
+## Phase 5D.9 — Independent durable recovery audit
+
+The project owner supplied the independent read-only audit verdict of **GO for the scoped synthetic checkpoint**. M1, M2, M3, LM1, L1 and L4 were independently verified fixed. L3 was verified bounded. Imported external helpers and runtime closure values remain outside strategy provenance binding.
+
+The audit passed 680 offline tests, including 77 focused recovery tests. Ruff lint and formatting, Mypy, offline lock consistency and Git checks passed. The corrected DP charge scenario reproduced ₹20.48 in total charges and ₹9,929.52 terminal equity. At 300 journal events, full-chain recovery took 442.30 ms and checkpoint recovery took 47.47 ms with identical financial fingerprints. HEAD stayed at `0f51bfb` with an empty staging index.
+
+The audit retained **NO-GO** for real-broker reconciliation, authoritative historical execution, paper trading and live trading.
+
+## v0.10.0 — Verified Synthetic Durable Execution Recovery
+
+The CLI phase is `phase-5d9-verified-synthetic-durable-execution-recovery`. The release packages the local SQLite execution journal, synthetic broker reconciliation, governed warehouse resume and verified checkpoint and full-chain replay work. The Phase 5D.7 findings M1–M3, LM1, L1, L3 and L4 are recorded with their Phase 5D.8 dispositions and regression evidence above. L3 retains imported external helper and runtime closure provenance limitations.
+
+F8 remains open for real-broker acknowledgment and clearing semantics, authenticated evidence and operator workflows, distributed recovery and broader runner adoption. F9 retains protection activation latency, minute-bar ordering and uncertain venue liquidity. Licensed independent execution prices, verified historical reference data and provider-specific retention and processing permissions remain external prerequisites. Review the governing terms before acquisition or any planned use. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md) · [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Release preparation passed all 680 offline tests in 93.71 seconds and 22 targeted operational safety tests. The existing Joblib physical-core warning remained. Ruff lint and formatting, Mypy across 154 source files, offline lock consistency and installation, CLI version and local research-mode health checks passed. The reviewed release includes 34 files. Credential pattern checks and staged whitespace checks passed. No provider or broker was contacted.

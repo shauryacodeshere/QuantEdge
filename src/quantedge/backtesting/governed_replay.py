@@ -65,6 +65,9 @@ def run_governed_replay(
     propose: Callable[[ObservationBatch], tuple[TradeProposal, ...]],
     concentration: Callable[[datetime], ConcentrationEvidence],
     observe_warmup: Callable[[ObservationBatch], None] | None = None,
+    before_decision: Callable[[ObservationBatch], None] | None = None,
+    on_decision: Callable[[tuple[RiskDecision, ...]], None] | None = None,
+    before_finish: Callable[[datetime], None] | None = None,
 ) -> GovernedReplayResult:
     """Recognize and protect fills, value and halt, then evaluate competing proposals."""
     policy = simulator.governed_policy
@@ -81,6 +84,8 @@ def run_governed_replay(
     observation_adapter = TypeAdapter(ObservationBatch)
     at = loss_state.evaluated_at_utc
     for batch in batches:
+        if before_decision is not None:
+            before_decision(batch)
         count += 1
         canonical = replace(
             batch,
@@ -113,6 +118,8 @@ def run_governed_replay(
             transitions.append(current)
         loss_state = current
         if simulator.intraday_rollover_failed:
+            if on_decision is not None:
+                on_decision(())
             break
         for bar in batch.observations:
             previous = marks.get(bar.instrument_id)
@@ -186,6 +193,8 @@ def run_governed_replay(
                 transitions.append(current)
                 loss_state = current
         if not proposals:
+            if on_decision is not None:
+                on_decision(())
             continue
         if simulator.causal_session_handling and any(
             proposal.intent.earliest_executable_time_utc < batch.earliest_executable_time_utc
@@ -222,7 +231,11 @@ def run_governed_replay(
                 + sizing.pending_planned_risk
                 + sizing.entry_risk_per_share * admitted,
             )
+        if on_decision is not None:
+            on_decision(tuple(decision for decision, _ in outcomes))
 
+    if before_finish is not None:
+        before_finish(at)
     simulator.finish_governed_entries(at=at)
     return GovernedReplayResult(
         schema_version="1.3.0"

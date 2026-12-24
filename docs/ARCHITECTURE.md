@@ -392,3 +392,47 @@ Phase 1C.5G adds a local Global Datafeeds adapter in `market_data` and a diagnos
 ### Phase 1C.5H.1 split and bonus research views
 
 `reference_data.adjustments` uses the existing revisioned corporate-action ledger, exact factor functions and canonical raw candle contract. It selects a verified evidence snapshot for one instrument and decision, builds cumulative factors by effective date and returns separate immutable research values. The manifest records the input and derived observation digests and exact revision evidence. Its local write and verified read path is independent of the warehouse. Feature consumers require an explicit research adapter before using fractional adjusted share volume. Replay, portfolio accounting and operational approval paths retain their existing contracts.
+
+### Phase 5D.6A local execution journal
+
+The opt-in `backtesting.execution_journal` wraps the existing governed synthetic simulator, cash and owner-lot accounting, and loss monitor. A dedicated SQLite WAL database commits each typed command together with its execution and accounting receipt. Single-writer transactions, a committed head, unique event identities and chained digests bind ordering and custody. Exact retries return the prior receipt. A stale writer must recover its own fresh projection.
+
+The simulator and loss monitor operate in a private, disposable projection. Recovery starts with flat accounting, rebuilds the simulator and the loss monitor from the pinned policies and reference inputs, and verifies the generated receipts against every committed event. A failed operation discards that projection. The SQLite execution journal is the recovery authority. The temporary loss database supplies the existing halt logic and has no independent commit authority. This design preserves consistent orders, reservations, fees, positions and halt state without distributing a commit across databases.
+
+Uncertain submission identities persist as unresolved and latch a halt. The journal has no dispatch or resend capability. Existing protective exits can continue via subsequent eligible synthetic observations. Warehouse replay, strategy and research-runner orchestration, broker acknowledgments and reconciliation, and paper and live operation retain their existing boundaries.
+
+### Phase 5D.6B synthetic broker reconciliation
+
+A broker-bound mode of the durable synthetic journal consumes provider-independent account snapshots. The read-only synthetic adapter projects an independently executed test account into order, fill, position and funds evidence. The journal binds that evidence to a fixed account and stream and retains submission markers, report receipts and verified broker-to-local links. It validates common timestamps, pagination and complete order and fill history before treating any comparison as verified.
+
+The bound journal requires verified evidence at the current decision cutoff before issuing new exposure. Ordinary observations in this mode match inventory-backed exits only. A missed entry or exit can be recovered by a separate journal command that replays retained causal observations through the existing simulator. The batch commits only if the generated fills and the full resulting account match the broker snapshot. A failed trial discards its private projection and leaves the committed discrepancy report and reservations intact. The existing halt and protection paths continue to govern matching. Neither the adapter nor the journal has a broker dispatch, resend or external account mutation route.
+
+### Phase 5D.6C governed warehouse recovery
+
+The existing synthetic warehouse runner accepts an optional `WarehouseDurability` binding. It uses the same SQLite event-log implementation as the local execution journal and the same accounting receipt collector. One local POSIX lease covers reconstruction, reconciliation, processing, and terminal publication for the journal path. The loss monitor stays inside the disposable execution projection.
+
+A decision commits after matching, valuation, feature and strategy processing, and risk admission. On restart the runner verifies the exact sealed warehouse and reference inputs, recreates the strategies, features, simulator and accountant, and replays the committed prefix into private state. It compares every recovered receipt with the journal. The replay of the prefix publishes no new order actions or duplicate journal rows. Before advancing beyond it, the runner requires an independently supplied synthetic broker snapshot aligned with the recovered cutoff and validates cash, fees, inventory, reserves and order and fill links with the Phase 5D.6B comparator. A committed reconciliation report and a separate terminal artifact receipt make failures around both boundaries recoverable.
+
+The opt-in path uses the existing built-in intent routing and trusted deterministic signal strategies. It requires local POSIX storage and the original dataset seal. Warehouse result schemas, normal non-durable replay and operational gates retain their existing interfaces.
+
+### Phase 5D.6D verified execution checkpoints
+
+The shared SQLite execution log can store a versioned state checkpoint at an already committed event. Creation uses a separate immediate transaction under the existing writer guard. A crash during checkpoint creation leaves the previously committed event and any earlier checkpoint intact. Original command and receipt rows remain the source of audit evidence.
+
+The local execution journal restores the governed simulator and accountant from typed JSON, rebuilds equity and charge digests, and seeds a disposable loss monitor from its bound state and predecessor. It verifies the original chain and applies only commands after the checkpoint. The checkpoint can contain full ledger, equity and order histories. Restoration still reads the complete event chain, and payload size and memory can grow with historical state. A broker-bound journal with checkpoints uses a new reconciliation on recovery before allowing new exposure, including during explicit full-history fallback. A fresh missed-fill report can enter the existing verified recovery path. Working protective exits and latched halts retain their existing rules.
+
+The sealed synthetic warehouse runner can write checkpoints at a configured decision interval under its existing process lease. It rebuilds the original prefix to recover exact strategy and recursive feature state, and compares the rebuilt economic and strategy evidence at the checkpoint. The checkpoint adds a verification boundary to warehouse recovery without skipping committed observations. Continuation still requires matching synthetic broker evidence.
+
+### Phase 5D.8 durable recovery integrity
+
+Local fast recovery validates committed commands and receipts through the checkpoint anchor. It matches the historical cash, position, fill, charge and order evidence to the restored projection and rebuilds fee accruals using the original fee policy. It also reconstructs the broker observation timeline from the committed prefix. Full-chain verification recomputes the economic transitions from genesis and compares every saved checkpoint at its sequence. Both paths retain the existing reconciliation gate.
+
+Execution journals require WAL with full synchronous writes. The log checks that the database and any existing SQLite sidecars are single-link regular files and pins the database inode for the life of the handle. Immediate transactions and committed-head checks continue to fence local writers. Governed warehouse recovery also locks a single-link lease file and verifies ownership before processing or recording a decision. A completed journal rejects a supplied resume snapshot.
+
+A durable warehouse run binds the strategy class, declared configuration and complete defining module source. Package source provenance covers in-package helpers. Imported external helpers and runtime closure values can still affect behaviour without changing those identities. Warehouse reconstruction verifies the outputs exercised by the retained decisions.
+
+### v0.10.0 durable recovery release scope
+
+The release covers local synthetic journals and the sealed synthetic governed warehouse runner. SQLite transactions and a POSIX lease provide local ownership. Cross-host fencing, distributed recovery, authenticated real-broker order and clearing evidence, reconciliation of venue corrections, and operator repair remain future integration work. The retained event chain and full-chain replay assume trusted filesystem custody.
+
+Deterministic reconstruction remains sensitive to imported external helpers and runtime closure values. A candle establishes the evidence available at its recorded cutoff. It leaves execution ordering within the candle and venue liquidity unresolved. The synthetic release retains data licensing, real ingestion and archival, authoritative execution, paper trading and live execution gates.

@@ -640,3 +640,39 @@ Replacing the existing helper or extending the canonical candle with fractional 
 Reuse the bounded local inspection and per-field comparison path for independently sourced equity observations. Reuse calendar buckets and the existing aggregator for complete daily candles. Run the minute comparison directly whenever both inputs contain minutes. Deriving daily candles preserves session-level statistics but loses the sequence of extrema, as shown by a synthetic stop and target threshold discrepancy.
 
 Keep publisher provenance, structural checks, caller-supplied verification and cross-source agreement distinct. The report binds the two source byte identities and exposes unmatched intervals, unresolved sessions and action evidence beside matched field errors. An alternative that declares minute accuracy from equal daily aggregates would miss actionable price differences. Bulk reconciliation and independent authentication of source claims remain separate work.
+
+### ADR-075 — Rebuild the synthetic execution projection from committed commands
+
+The existing in-process accounting snapshots are designed for rollback and include mutable accumulators and streamed history. Persisting them would couple recovery to internal object layouts and leave the separate loss-monitor transaction unresolved.
+
+Use a versioned SQLite command and evidence journal around the governed simulator. Treat its transaction and receipt as the local commit boundary. Replay commands against a fresh accountant and disposable loss monitor, validate the receipt at each step, and reconcile working reservations with both ledgers. Deduplicate by stable local event identity and refuse contradictory retries. A worker that encounters an ambiguous local commit discards its projection and reopens the journal before retrying. Retain uncertain external submission identities without dispatching anything.
+
+This first foundation targets bounded synthetic runs. Recovery replays the committed prefix and scans accumulated audit and ledger evidence. Checkpoints, long-running scalability, broader replay integration, and broker reconciliation require separate work. Restoring a halt preserves its committed state. The initial journal API has no reset.
+
+### ADR-076 — Reconcile broker snapshots before restoring missing synthetic execution
+
+Keep broker evidence separate from simulated order and accounting state. A complete account snapshot can identify missing or contradictory records, but the existing simulator remains responsible for reconstructing the fill sequence and accounting effects. Replaying retained market observations under the same recorded risk, protection and order rules gives an independently checkable recovery trial. Blindly applying position differences, importing broker balances, or resending an unacknowledged order would bypass those invariants.
+
+Reuse the journal's single commit for the verified recovery and include the source snapshot and regenerated receipt in that transaction. Persist incomplete comparisons as admission blockers. Keep working protective exits available through the existing inventory checks. The synthetic adapter models a flat opening book, cash-equity orders and full-history snapshots with explicit client and fill links. Real broker authentication, partial history across provider retention limits, clearing adjustments, external exactly-once behavior, orchestration and operator repair remain separate.
+
+### ADR-077 — Verify warehouse recovery at a complete decision boundary
+
+Reuse the governed warehouse decision loop and the local journal's hash-chained SQLite event storage. Reconstruct strategy, feature, order, accounting and halt state from the exact sealed input, and compare the regenerated receipt at every committed cutoff. Use a process lease over the full run. Committing fills separately from the strategy decision and its subsequent approvals would make recovery ambiguous across matching, protection installation and admission.
+
+Before processing beyond a recovered prefix, verify separately supplied synthetic broker evidence through the existing full-account comparator. A stale, inconsistent or incomplete snapshot leaves the committed prefix intact. The runner performs no corrective broker actions. Pinned implementation and strategy configuration, exact physical input custody and deterministic callbacks are required. Long-journal checkpoints, managed strategy integration, custom durable intent proposers and live broker paths remain outside this phase.
+
+### ADR-078 — Checkpoint the recoverable projection while retaining the command chain
+
+Store a typed, additive checkpoint under the committed sequence and settings digest in the original SQLite journal. Handle a crash during creation at the SQLite transaction boundary and keep the preceding checkpoint usable. Recovery verifies the checkpoint against committed evidence, scans the original event chain, and applies the suffix to a fresh projection. Full-history replay remains available explicitly for diagnosis and recovery from a damaged checkpoint. The original audit evidence is retained without automatic pruning.
+
+Generic serialization of the full simulator, strategy plugins and feature engines would couple recovery to arbitrary object internals and allow unsupported state to masquerade as a valid snapshot. Use fixed codecs for the simulator, ledgers, accounting, risk and protection state. For the warehouse runner, keep deterministic reconstruction and verify the reconstructed economic and strategy evidence at the checkpoint anchor. This preserves exact decision and feature semantics at the cost of replaying the warehouse prefix. Opening a broker-bound checkpointed journal retains the reconciliation requirement even when full-history recovery is selected.
+
+The integrity model detects damaged, incompatible and contradictory evidence in trusted local storage. It has no external authentication for a database and digests rewritten together. Retained event history and checkpoint sizes can grow with the workload. Broader F8 integration and F9 remain open.
+
+### ADR-079 — Verify checkpoint accounting against committed execution evidence
+
+A valid envelope checksum and an anchor receipt alone allowed a changed fee accumulator to survive recovery. A same-day second eligible sell could then incur the instrument-day fee again. Compare the checkpoint's financial and lifecycle history against the original receipts and recompute fee state from the recorded fills using the pinned fee engine. The optional full-chain audit replays all inputs and compares all saved checkpoints to cover histories and mutable state that cannot be independently verified from the incremental receipts alone.
+
+Bind source-clock chronology to original broker snapshots and rebuild it during local checkpoint recovery. Admit only evidenced missed-fill candidates. A governed stop from a recoverable entry remains a candidate when the parent fill establishes its linkage and causal order, and the simulator must regenerate the complete sequence during the trial. Keep ambiguous or unsafe broker history closed to new exposure.
+
+Use WAL, single-file inode checks, the current SQLite transaction fence and the existing warehouse process lease. Pin the strategy's defining module alongside existing provenance instead of traversing Python dependencies or introspecting closure values. Local file checks and digests rely on trusted filesystem custody. They do not provide external authentication, protection against wholesale replacement across openings, or a distributed lock.

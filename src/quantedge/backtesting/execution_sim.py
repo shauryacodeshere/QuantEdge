@@ -38,6 +38,7 @@ from quantedge.backtesting.orders import (
     SimulatedOrder,
     compute_deterministic_fill_id,
     compute_deterministic_order_id,
+    protective_intent_id,
 )
 from quantedge.backtesting.protection import ProtectionAudit, _microseconds
 from quantedge.backtesting.slippage import (
@@ -76,6 +77,7 @@ from quantedge.portfolio import (
     ProductType,
     TimeInForce,
 )
+from quantedge.portfolio.accounting import EntryRiskState
 from quantedge.portfolio.contracts import PortfolioEquitySnapshot, round_inr
 from quantedge.risk import (
     AccountState,
@@ -219,7 +221,7 @@ class _GovernedEntry:
     approval: RiskDecision
     market: MarketEvidence
     loss_sha256: str
-    economics: tuple[object, ...]
+    economics: EntryRiskState
     bound: Decimal
     stop: Decimal
     reservation: Decimal
@@ -231,8 +233,8 @@ class _GovernedEntry:
 
 @dataclass(frozen=True, slots=True)
 class _MatchingEvidence:
-    initial_state: tuple[object, ...]
-    current_state: tuple[object, ...]
+    initial_state: EntryRiskState
+    current_state: EntryRiskState
     marks: Mapping[str, MarketEvidence]
 
 
@@ -1452,7 +1454,11 @@ class OhlcExecutionSimulator:
     ) -> SimulatedOrder:
         source = self._machines[fill.order_id].order
         action = "protect" if stop_price is not None else "recover"
-        identity = f"{action}_{fill.fill_id}"
+        identity = (
+            protective_intent_id(fill.fill_id)
+            if stop_price is not None
+            else f"recover_{fill.fill_id}"
+        )
         intent = OrderIntent(
             intent_id=identity,
             idempotency_key=identity,
@@ -3005,6 +3011,7 @@ class OhlcExecutionSimulator:
         registry: InstrumentRegistry,
         is_session_close: bool = False,
         observed_intraday_only: bool = False,
+        allow_buy_matching: bool = True,
     ) -> tuple[FillRecord, ...]:
         """Evaluate active orders against causal completed bars in `ObservationBatch`."""
         exec_bars = [
@@ -3183,6 +3190,7 @@ class OhlcExecutionSimulator:
                     observed_intraday_only=observed_intraday_only,
                     matching=matching,
                     processing_at=processing_at,
+                    allow_buy_matching=allow_buy_matching,
                 )
             except Exception:
                 if self._governed_policy is not None:
@@ -3752,6 +3760,7 @@ class OhlcExecutionSimulator:
         observed_intraday_only: bool,
         matching: _MatchingEvidence | None = None,
         processing_at: datetime | None = None,
+        allow_buy_matching: bool = True,
     ) -> list[FillRecord]:
         recognized_cutoff = processing_at or bar.effective_availability_time_utc
         active = self._active_orders_for(instrument_id)
@@ -3760,6 +3769,8 @@ class OhlcExecutionSimulator:
 
         eligible: list[OrderStateMachine] = []
         for machine in active:
+            if not allow_buy_matching and machine.order.side == OrderSide.BUY:
+                continue
             if machine.order.product_type == ProductType.INTRADAY and (
                 machine.order.created_at_utc.astimezone(IST).date()
                 != bar.bar_open_time_utc.astimezone(IST).date()

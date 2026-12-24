@@ -4,12 +4,12 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.9.0 — Verified Synthetic Research and Governed Execution.** The CLI reports `phase-5d5-verified-synthetic-research-governed-execution`. The approved Phase 5D.5 verification covered 603 offline tests, historical benchmark compatibility, and the M1–M3 integrity findings.
+**v0.10.0 — Verified Synthetic Durable Execution Recovery.** The CLI reports `phase-5d9-verified-synthetic-durable-execution-recovery`. The independent Phase 5D.9 audit returned GO for the scoped synthetic release with 680 offline tests passing.
 
-- Sealed synthetic warehouse replay supports governed delivery and intraday execution with independent risk admission, reservation-aware revalidation, owner-selective accounting and scoped emergency exits.
-- The audit verified separate logical and physical warehouse identities, causal delayed closing valuation, and decision-scoped lifecycle metadata.
-- Local Global Datafeeds CSV and ZIP inspection, independent point-in-time split and bonus research adjustments, and cross-source OHLCV reconciliation preserve their separate price, volume and provenance contracts.
-- F8 leaves durable order, reservation and inventory recovery and broker reconciliation open. F9 retains protection activation latency, minute-bar sequencing and liquidity uncertainty. [Execution matrix](docs/RISK_EXECUTION_MATRIX.md) · [Audit benchmark](docs/GOVERNED_WAREHOUSE_BENCHMARK_5D4.md)
+- An opt-in SQLite journal records synthetic orders, fills, charges, reservations, accounting and risk state. Verified checkpoints and full-chain replay preserve committed evidence and recover without duplicating fills or charges.
+- Synthetic broker reconciliation verifies complete, causal account snapshots before allowing new exposure. Governed warehouse recovery reconstructs strategy and feature state from the sealed dataset under a local process lease.
+- Phase 5D.8 hardened emergency command identity, broker chronology and fill classification, checkpoint accounting and DP fee verification, WAL and journal ownership, strategy module provenance, and the completed-journal boundary.
+- F8 remains open for real-broker reconciliation and clearing, distributed recovery and broader runner adoption. Strategy provenance binds the defining module and declared configuration. Imported external helpers and runtime closure state remain outside that binding. F9 retains protection latency, minute-bar ordering and liquidity uncertainty. [Execution scope](docs/RISK_EXECUTION_MATRIX.md) · [Release verification](docs/PROGRESS.md)
 
 The v0.7.0 research and ML capabilities are also included.
 

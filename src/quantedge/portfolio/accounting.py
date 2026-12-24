@@ -180,6 +180,15 @@ class MarketValuationQuote(BaseModel):
         return _require_utc(value, "observed_at_utc")
 
 
+type EntryRiskState = tuple[
+    Decimal,
+    Decimal,
+    Decimal,
+    tuple[tuple[str, MarketValuationQuote], ...],
+    tuple[PositionState, ...],
+]
+
+
 class AccountingDiagnostics(BaseModel):
     """Audit counters summarizing Phase 2C cash, fees, valuation, and reconciliations."""
 
@@ -947,7 +956,7 @@ class PortfolioAccountant:
         )
 
     def value_portfolio(
-        self, *, as_of_utc: datetime, record: bool = True
+        self, *, as_of_utc: datetime, record: bool = True, track_diagnostics: bool = True
     ) -> PortfolioEquitySnapshot:
         """Compute causal MTM portfolio equity using latest eligible prices `<= as_of_utc`."""
         ts = _require_utc(as_of_utc, "as_of_utc")
@@ -985,9 +994,9 @@ class PortfolioAccountant:
                     )
             mv_sum = round_inr(mv_sum + quote.price * Decimal(p.quantity))
 
-        if stale_ids:
+        if track_diagnostics and stale_ids:
             self._stale_valuation_events += len(stale_ids)
-        if unvalued_ids:
+        if track_diagnostics and unvalued_ids:
             self._unvalued_position_events += len(unvalued_ids)
 
         val_complete = len(unvalued_ids) == 0
@@ -1062,7 +1071,7 @@ class PortfolioAccountant:
             quote is not None and quote.price == price and quote.observed_at_utc == available_at_utc
         )
 
-    def entry_risk_state(self) -> tuple[object, ...]:
+    def entry_risk_state(self) -> EntryRiskState:
         """Current economic state relevant to an already reserved simulator entry."""
         return (
             self._cash.total_cash,
@@ -1361,7 +1370,7 @@ class PortfolioAccountant:
         self._cash_overrun_events = cast(int, snapshot["cash_overrun_events"])
         self._reconciliation_checks_passed = cast(int, snapshot["reconciliation_checks_passed"])
 
-    def verify_reconciliation(self) -> None:
+    def verify_reconciliation(self, *, record: bool = True) -> None:
         """Run full accounting invariant suite across cash, position, and cost ledgers."""
         self._cash.verify_reconciliation()
         self._positions.verify_reconciliation()
@@ -1371,7 +1380,8 @@ class PortfolioAccountant:
                 f"Transaction cost ledger sum ({fee_sum}) != cash ledger "
                 f"cumulative_transaction_costs ({self._cash.cumulative_transaction_costs})."
             )
-        self._reconciliation_checks_passed += 1
+        if record:
+            self._reconciliation_checks_passed += 1
 
     def _owner_positions(
         self, snapshot: PortfolioEquitySnapshot

@@ -650,7 +650,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-5d5-verified-synthetic-research-governed-execution",
+        "phase": "phase-5d9-verified-synthetic-durable-execution-recovery",
     }
     print(json.dumps(payload, indent=2))
     return 0

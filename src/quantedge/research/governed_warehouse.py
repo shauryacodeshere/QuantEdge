@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from quantedge.analytics.contracts import DrawdownMetrics
 from quantedge.analytics.metrics import Drawdowns
@@ -40,6 +40,7 @@ from quantedge.backtesting.exceptions import (
     BacktestDataError,
     BacktestGovernanceError,
 )
+from quantedge.backtesting.execution_recovery import ExecutionEvidence
 from quantedge.backtesting.execution_sim import OhlcExecutionSimulator
 from quantedge.backtesting.fingerprints import (
     accounting_digest,
@@ -71,7 +72,13 @@ from quantedge.backtesting.warehouse_governance import (
     verify_warehouse,
 )
 from quantedge.core import ExecutionMode
-from quantedge.features import FeatureEngine, FeatureManifest, FeatureSource
+from quantedge.features import (
+    FeatureEngine,
+    FeatureManifest,
+    FeatureSource,
+    FeatureValue,
+    RegimeObservation,
+)
 from quantedge.market_data import IST, InstrumentRegistry, Timeframe
 from quantedge.portfolio import (
     AccountingReport,
@@ -90,9 +97,16 @@ from quantedge.portfolio import (
 )
 from quantedge.quality import QualityReportStore
 from quantedge.reference_data import ReferenceDataRepository
+from quantedge.research.warehouse_recovery import (
+    WarehouseDurability,
+    WarehouseExecutionRecovery,
+    durable_strategy_identity,
+    warehouse_execution_lease,
+)
 from quantedge.risk import (
     InstrumentEvidence,
     LossMonitor,
+    RiskDecision,
     RiskPolicy,
     SectorClassification,
     TradeProposal,
@@ -108,6 +122,9 @@ from quantedge.strategies import (
 )
 from quantedge.strategies.delivery import DeliveryStrategy
 from quantedge.strategies.intraday import IntradayStrategy
+
+_FEATURE_VALUE = TypeAdapter(FeatureValue)
+_REGIME_OBSERVATION = TypeAdapter(RegimeObservation)
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,7 +470,9 @@ def run_governed_warehouse_replay(
     sectors: tuple[SectorClassification, ...],
     loss_journal_path: Path | None = None,
     emergency_commands: tuple[GovernedWarehouseEmergency, ...] = (),
+    durability: WarehouseDurability | None = None,
     _commit_fault_hook: Callable[[str], None] | None = None,
+    _journal_fault_hook: Callable[[str, datetime], None] | None = None,
 ) -> GovernedWarehouseResult:
     """Run trusted, signal-only plugins on sealed synthetic warehouse observations."""
     require_synthetic_warehouse(config, settlement_calendar)
@@ -480,6 +499,12 @@ def run_governed_warehouse_replay(
         for row in strategies
     ):
         raise BacktestGovernanceError("Governed warehouse requires signal-only strategy bindings.")
+    if durability is not None and (
+        loss_journal_path is not None or any(row.proposer is not None for row in strategies)
+    ):
+        raise BacktestGovernanceError(
+            "Durable warehouse requires built-in intent routing and a private loss projection."
+        )
     commands = {command.at_utc: command for command in emergency_commands}
     if len(commands) != len(emergency_commands) or any(
         policy.governed_intraday is None
@@ -620,26 +645,6 @@ def run_governed_warehouse_replay(
                 end_time_utc=config.end_time_utc,
             ),
         )
-    contexts = {}
-    opening_registry = strategy_configuration_registry(
-        registry, instruments=config.instrument_ids, at=config.start_time_utc
-    )
-    for binding in bindings:
-        strategy = binding.strategy
-        if not set(strategy.required_timeframes) <= set(config.timeframes):
-            raise BacktestConfigError("Strategy timeframes must be included in warehouse replay.")
-        strategy.validate_configuration(registry=opening_registry)
-        strategy.initialize(
-            tracked_instruments=config.instrument_ids, warmup_bars=config.warmup_bars
-        )
-        contexts[strategy.strategy_id] = TimeBoundedStrategyContext(
-            strategy_id=strategy.strategy_id,
-            tracked_instruments=config.instrument_ids,
-            max_history_window=config.max_history_window,
-            registry=registry,
-            point_in_time_metadata=True,
-        )
-
     observations = WarehouseObservations(logical_sha, sectors, calendar)
     counters = ReplayCounters()
     clock = SimulationClock(execution_timing=config.simulation_policy.execution_timing)
@@ -649,6 +654,10 @@ def run_governed_warehouse_replay(
     intent_keys: set[str] = set()
 
     with (
+        (
+            warehouse_execution_lease(durability.path) if durability is not None else nullcontext()
+        ) as verify_lease,
+        ExitStack() as resources,
         TemporaryDirectory(prefix="qe-governed-warehouse-") as tmp,
         closing(
             PortfolioAccountant(
@@ -662,6 +671,28 @@ def run_governed_warehouse_replay(
             )
         ) as account,
     ):
+        contexts = {}
+        opening_registry = strategy_configuration_registry(
+            registry, instruments=config.instrument_ids, at=config.start_time_utc
+        )
+        for binding in bindings:
+            strategy = binding.strategy
+            if not set(strategy.required_timeframes) <= set(config.timeframes):
+                raise BacktestConfigError(
+                    "Strategy timeframes must be included in warehouse replay."
+                )
+            strategy.validate_configuration(registry=opening_registry)
+            strategy.initialize(
+                tracked_instruments=config.instrument_ids, warmup_bars=config.warmup_bars
+            )
+            contexts[strategy.strategy_id] = TimeBoundedStrategyContext(
+                strategy_id=strategy.strategy_id,
+                tracked_instruments=config.instrument_ids,
+                max_history_window=config.max_history_window,
+                registry=registry,
+                point_in_time_metadata=True,
+            )
+
         monitor = LossMonitor.initialize(
             loss_journal_path or Path(tmp) / "loss.sqlite",
             risk_policy,
@@ -678,8 +709,81 @@ def run_governed_warehouse_replay(
             _commit_fault_hook=_commit_fault_hook,
         )
 
+        recovery = None
+        if durability is not None:
+            if verify_lease is None:
+                raise BacktestGovernanceError(
+                    "Durable warehouse execution requires a journal lease."
+                )
+            recovery = WarehouseExecutionRecovery(
+                durability,
+                {
+                    "dataset": dataset.model_dump(mode="json"),
+                    "manifest_checksums": [row.sha256_checksum for row in manifests],
+                    "logical_dataset": logical_sha,
+                    "configuration": config.config_digest(),
+                    "risk": risk_policy.model_dump(mode="json"),
+                    "source": source.model_dump(mode="json"),
+                    "reference": reference.snapshot.content_fingerprint_sha256,
+                    "calendar": [row.model_dump(mode="json") for row in reference.days],
+                    "universe": universe.model_dump(mode="json"),
+                    "quality": None if quality is None else quality.model_dump(mode="json"),
+                    "instruments": [
+                        references[name].model_dump(mode="json") for name in config.instrument_ids
+                    ],
+                    "corporate_action_coverage": corporate_action_coverage.model_dump(mode="json"),
+                    "settlement": settlement_calendar.identity_payload(),
+                    "sectors": sorted(digest(row.model_dump(mode="json")) for row in sectors),
+                    "strategies": [
+                        (
+                            durable_strategy_identity(row.strategy),
+                            row.request_quantity,
+                            row.stop_distance_ticks,
+                        )
+                        for row in bindings
+                    ],
+                    "emergencies": [
+                        commands[at].model_dump(mode="json") for at in sorted(commands)
+                    ],
+                },
+                ExecutionEvidence(sim, account, monitor),
+                config.start_time_utc,
+                verify_lease=verify_lease,
+                fault_hook=_journal_fault_hook,
+            )
+            resources.callback(recovery.close)
+
+        decision_feature_sha: str | None = None
+        decision_intent_offset = 0
+
+        def before_decision(batch: ObservationBatch) -> None:
+            nonlocal decision_feature_sha, decision_intent_offset
+            if recovery is not None:
+                decision_feature_sha = None
+                decision_intent_offset = len(intents)
+                recovery.before_decision(batch)
+
+        def commit_decision(decisions: tuple[RiskDecision, ...]) -> None:
+            if recovery is not None:
+                recovery.commit_decision(
+                    decisions,
+                    {
+                        "feature_sha256": decision_feature_sha,
+                        "signals_sha256": signals_hash.hexdigest(),
+                        "intents": [
+                            row.model_dump(mode="json") for row in intents[decision_intent_offset:]
+                        ],
+                        "strategy_states": [
+                            row.strategy.state().model_dump(mode="json") for row in bindings
+                        ],
+                    },
+                )
+
         def observe(batch: ObservationBatch) -> tuple[TradeProposal, ...]:
+            nonlocal decision_feature_sha
             at = batch.decision_time_utc
+            if recovery is not None and _journal_fault_hook is not None:
+                _journal_fault_hook("before_strategy", at)
             command = commands.get(at)
             if command is not None:
                 if batch.is_warmup:
@@ -704,6 +808,18 @@ def run_governed_warehouse_replay(
                 if sim.accepts_governed_valuation_mark(bar, calendar, registry, at=at):
                     observations.mark(bar)
             view = None if features is None else features.advance_view(batch)
+            if recovery is not None and view is not None:
+                decision_feature_sha = digest(
+                    {
+                        "values": [
+                            _FEATURE_VALUE.dump_python(value, mode="json") for value in view.values
+                        ],
+                        "regimes": [
+                            _REGIME_OBSERVATION.dump_python(row, mode="json")
+                            for row in view.regimes
+                        ],
+                    }
+                )
             proposals = []
             exits = []
             for binding in bindings:
@@ -861,6 +977,9 @@ def run_governed_warehouse_replay(
                 propose=observe,
                 observe_warmup=warmup,
                 concentration=observations.concentration,
+                before_decision=None if recovery is None else before_decision,
+                on_decision=None if recovery is None else commit_decision,
+                before_finish=None if recovery is None else recovery.before_finish,
             )
         finally:
             batches.close()
@@ -891,77 +1010,80 @@ def run_governed_warehouse_replay(
             },
         )
 
-    return GovernedWarehouseResult(
-        schema_version="1.1.0",
-        status=status,
-        dataset=dataset,
-        manifest_checksums=tuple(row.sha256_checksum for row in manifests),
-        logical_dataset_sha256=logical_sha,
-        logical_quality_sha256=logical_quality_sha,
-        config_sha256=config.config_digest(),
-        quality_report=quality,
-        reference_sha256=reference.snapshot.content_fingerprint_sha256,
-        calendar_sha256=digest([entry.model_dump(mode="json") for entry in reference.days]),
-        universe=universe,
-        instrument_registry_sha256=digest(
-            [references[name].model_dump(mode="json") for name in config.instrument_ids]
-        ),
-        sector_evidence_sha256=digest(
-            sorted(digest(row.model_dump(mode="json")) for row in sectors)
-        ),
-        source_identity=source,
-        strategy_bindings_sha256=digest(
-            [
-                (
-                    row.strategy.strategy_id,
-                    row.strategy.config_digest,
-                    row.request_quantity,
-                    row.stop_distance_ticks,
-                    None
-                    if row.proposer is None
-                    else (
-                        type(row.proposer).__module__,
-                        type(row.proposer).__qualname__,
-                    ),
-                )
-                for row in bindings
-            ]
-        ),
-        clock=clock_state,
-        coverage=WarehouseCoverage(
-            instruments=len(config.instrument_ids),
-            sessions=len(reference.sessions),
-            expected_minutes=expected_minutes,
-            eligible_valuation_minutes=observations.eligible_minutes,
-            observations_read=counters.observations_read,
-            observations_dispatched=counters.observations_dispatched,
-            outside_session=counters.observations_filtered_session
-            + counters.observations_filtered_post_close,
-            non_executable=observations.non_executable,
-            late_or_duplicate=observations.late_or_duplicate,
-            reported_gaps=counters.gaps_detected_count,
-            quality_limitations=tuple(sorted(set(limitations))),
-        ),
-        features=None if features is None else features.manifest,
-        strategy_states=tuple(row.strategy.finalize() for row in bindings),
-        signals_sha256=signals_hash.hexdigest(),
-        emergency_commands=tuple(commands[at] for at in sorted(commands)),
-        unapplied_emergency_cutoffs=tuple(sorted(commands.keys() - applied_emergencies)),
-        intents=tuple(intents),
-        replay=replay,
-        accounting=accounting,
-        accounting_policy_sha256=accountant_policy.policy_digest(),
-        sizing_policy_sha256=None
-        if config.sizing_policy is None
-        else config.sizing_policy.policy_digest(),
-        fee_schedule_sha256=fee_digests,
-        settlement_sha256=settlement_sha,
-        corporate_action_coverage_sha256=action_sha,
-        drawdown=drawdown,
-        replay_sha256=replay.replay_sha256,
-        execution_sha256=execution_digest(replay.execution, replay.execution_policy_sha256),
-        accounting_sha256=accounting_sha,
-    )
+        result = GovernedWarehouseResult(
+            schema_version="1.1.0",
+            status=status,
+            dataset=dataset,
+            manifest_checksums=tuple(row.sha256_checksum for row in manifests),
+            logical_dataset_sha256=logical_sha,
+            logical_quality_sha256=logical_quality_sha,
+            config_sha256=config.config_digest(),
+            quality_report=quality,
+            reference_sha256=reference.snapshot.content_fingerprint_sha256,
+            calendar_sha256=digest([entry.model_dump(mode="json") for entry in reference.days]),
+            universe=universe,
+            instrument_registry_sha256=digest(
+                [references[name].model_dump(mode="json") for name in config.instrument_ids]
+            ),
+            sector_evidence_sha256=digest(
+                sorted(digest(row.model_dump(mode="json")) for row in sectors)
+            ),
+            source_identity=source,
+            strategy_bindings_sha256=digest(
+                [
+                    (
+                        row.strategy.strategy_id,
+                        row.strategy.config_digest,
+                        row.request_quantity,
+                        row.stop_distance_ticks,
+                        None
+                        if row.proposer is None
+                        else (
+                            type(row.proposer).__module__,
+                            type(row.proposer).__qualname__,
+                        ),
+                    )
+                    for row in bindings
+                ]
+            ),
+            clock=clock_state,
+            coverage=WarehouseCoverage(
+                instruments=len(config.instrument_ids),
+                sessions=len(reference.sessions),
+                expected_minutes=expected_minutes,
+                eligible_valuation_minutes=observations.eligible_minutes,
+                observations_read=counters.observations_read,
+                observations_dispatched=counters.observations_dispatched,
+                outside_session=counters.observations_filtered_session
+                + counters.observations_filtered_post_close,
+                non_executable=observations.non_executable,
+                late_or_duplicate=observations.late_or_duplicate,
+                reported_gaps=counters.gaps_detected_count,
+                quality_limitations=tuple(sorted(set(limitations))),
+            ),
+            features=None if features is None else features.manifest,
+            strategy_states=tuple(row.strategy.finalize() for row in bindings),
+            signals_sha256=signals_hash.hexdigest(),
+            emergency_commands=tuple(commands[at] for at in sorted(commands)),
+            unapplied_emergency_cutoffs=tuple(sorted(commands.keys() - applied_emergencies)),
+            intents=tuple(intents),
+            replay=replay,
+            accounting=accounting,
+            accounting_policy_sha256=accountant_policy.policy_digest(),
+            sizing_policy_sha256=None
+            if config.sizing_policy is None
+            else config.sizing_policy.policy_digest(),
+            fee_schedule_sha256=fee_digests,
+            settlement_sha256=settlement_sha,
+            corporate_action_coverage_sha256=action_sha,
+            drawdown=drawdown,
+            replay_sha256=replay.replay_sha256,
+            execution_sha256=execution_digest(replay.execution, replay.execution_policy_sha256),
+            accounting_sha256=accounting_sha,
+        )
+        if recovery is not None:
+            recovery.complete(result.result_sha256, result.physical_provenance_sha256)
+        return result
 
 
 def _drawdown(

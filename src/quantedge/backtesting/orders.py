@@ -108,6 +108,11 @@ def _require_utc(value: datetime, field_name: str) -> datetime:
     return value.astimezone(UTC)
 
 
+def protective_intent_id(fill_id: str) -> str:
+    """Identity of the governed stop created for a recognized entry fill."""
+    return f"protect_{fill_id}"
+
+
 def compute_deterministic_order_id(
     *,
     intent_id: str,

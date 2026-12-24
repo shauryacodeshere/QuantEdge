@@ -182,3 +182,56 @@ F8 remains open. The loss journal can restore a halt and pending close evidence.
 F9 remains partial. The simulator records protection activation and the first eligible full-bar opportunity. Minute OHLC leaves the order of high, low, fill and stop touch unresolved within a candle. A modeled opportunity provides no guarantee of liquidity or an exit fill. Gaps and delays can leave held shares exposed before protection can match.
 
 L1 retains the zero extra warehouse entry-clock delay constraint. L2 retains first-qualifying-seller attribution of the synthetic instrument-day DP fee. Non-IOC reservation surplus remains separately deferred. The scoped checkpoint is synthetic research only. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated.
+
+## Phase 5D.6A durable local journal
+
+| Path | Disposition |
+| --- | --- |
+| Opt-in synthetic execution journal | Rebuilds governed orders, reservations, fills, charges, owner inventory and committed halts from verified local receipts. Recovery is independent of the disposable loss database. |
+| Repeated notification and local command retry | Exact matches reuse the durable receipt. Changed or contradictory evidence invalidates the session handle. A notification cannot create an economic fill. |
+| Uncertain submission | Records the unresolved identity, latches an emergency halt and invokes the existing entry cleanup. Broker dispatch, resend and automatic resolution are absent. |
+| Historical replay and warehouse routes | Existing artifact schemas and gates remain in force. Warehouse and research runners have no journal integration in this phase. |
+
+F8 advances for the opt-in local synthetic path. Broker-side identifiers, acknowledgment reconciliation, external fill import, durable integration into other runners and operator recovery procedures remain open. F9 protection activation and intrabar limitations retain their existing scope.
+
+## Phase 5D.6B synthetic broker reconciliation
+
+| Path | Disposition |
+| --- | --- |
+| Broker-bound new exposure | Requires a complete verified same-cutoff report before the existing independent pretrade checks. A submission marker is idempotent and carries no dispatch authority. Incomplete or stale evidence and unresolved timing differences keep the gate closed. |
+| Recovery of missed fills | Replays retained synthetic observations through matching and accounting in one local transaction. An exact full-account reconciliation is required to commit. Unexpected trades or positions are never imported or liquidated. |
+| Protection and halt | Existing backed stops can continue through eligible observations. Reconciliation cannot reset an emergency halt. Ordinary observations in broker-bound journals suppress BUY matching. |
+| Actual broker, paper and live | No adapter, external fill import, broker cancellation, resend or account repair path is enabled. F8 remains open for those boundaries and broader runner integration. |
+
+F9 activation, bar ordering and liquidity limitations remain unchanged.
+
+## Phase 5D.6C governed warehouse recovery
+
+Opt-in synthetic governed warehouse recovery restores the committed decision prefix under a single process lease. Cash, inventory, fees, working reservations, protective orders and loss halts are rebuilt through the existing financial path. A resumed run requires a complete matching synthetic broker snapshot before processing any uncommitted decision or cleanup. A discrepancy suspends continuation and leaves the prior state intact. Initial entry, ongoing independent risk revalidation and inventory-backed protective semantics retain their existing constraints.
+
+F8 advances for sealed synthetic warehouse execution with built-in intent routing. Broker connectivity and repair, shared research-runner adoption, and long-journal checkpointing remain open. F9 intrabar and protection latency limitations remain unchanged. Paper and live execution remain gated.
+
+## Phase 5D.6D verified checkpoint recovery
+
+| Path | Enforcement |
+| --- | --- |
+| Local governed journal | The checkpoint restores recognized exposure, orders, actual reservations, charges, unsettled cash, protection and the latched loss state. The original chain is validated and committed suffix receipts are reproduced. |
+| Checkpointed broker-bound local recovery | A new verified report gates admission. Missed fills require a fresh report and use the existing idempotent recovery path. Explicit full-history recovery retains this gate. Exact duplicates can reuse receipts and do not authorize new exposure. |
+| Checkpointed governed warehouse | The process lease, full causal strategy and feature reconstruction and matching broker snapshot remain required. A conflicting checkpoint stops continuation. |
+| Invalid checkpoint or interrupted creation | The default recovery fails closed for incompatible or inconsistent evidence. The transaction preserves prior committed events. Explicit full-history recovery verifies the original chain and recomputes every receipt. |
+
+F8 remains open for actual broker integration, venue correction semantics, operator workflows and adoption across other research runners. F9 protection latency and intrabar uncertainty remain open. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated.
+
+## Phase 5D.8 recovery audit remediation
+
+| Finding | Disposition |
+| --- | --- |
+| M1 | A halt and scoped liquidation at the same cutoff have distinct identities. Canonical scope ordering and legacy receipt lookup preserve idempotency. |
+| M2 | Sequence, observation time and as-of time remain monotonic after recovery. Source as-of time controls freshness and a cached snapshot cannot renew the resume gate. |
+| M3 | Inconsistent status and fill counts are unresolved. Unknown fills cannot authorize a trial. Exact simulator-generated protection can recover with a linked entry and full post-trial reconciliation. |
+| LM1 | Fast recovery validates historical receipt deltas and regenerates fee accruals. Full replay can verify every saved checkpoint. Same-day delivery DP charges reconcile across uninterrupted and recovered runs. |
+| L1 | WAL, full synchronization, single-link files, inode checks and transaction or lease ownership checks apply. Storage remains local and relies on trusted filesystem custody. |
+| L3 | The defining module is now bound. External imports and runtime closure values remain an explicit provenance limitation. |
+| L4 | Completed warehouse journals reject resume snapshots. |
+
+F8 remains open for real broker integration and broader runner adoption. F9 remains open for protection latency and intrabar uncertainty. Authoritative execution, real ingestion and archival, paper trading and live execution retain their existing restrictions.

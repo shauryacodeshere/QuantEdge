@@ -568,6 +568,45 @@ class LossMonitor:
         except (sqlite3.Error, ValueError) as exc:
             raise LossControlError("Cannot verify the persisted loss state.") from exc
 
+    def checkpoint_tail(self) -> tuple[LossState, ...]:
+        """Read the verified tip and predecessor needed by a disposable projection."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN")
+            head = self._read(conn)
+            rows = conn.execute(
+                "SELECT state FROM loss_states WHERE seq >= ? ORDER BY seq",
+                (max(0, head.sequence - 1),),
+            )
+            return tuple(LossState.model_validate_json(row[0]) for row in rows)
+
+    def restore_checkpoint_tail(self, tail: tuple[LossState, ...]) -> None:
+        """Seed a fresh projection from a previously verified execution checkpoint."""
+        if (
+            not tail
+            or len(tail) != (1 if tail[-1].sequence == 0 else 2)
+            or any(
+                state.portfolio_id != self.portfolio_id or state.policy_sha256 != self.policy_sha256
+                for state in tail
+            )
+            or (
+                len(tail) == 2
+                and (
+                    tail[0].sequence != tail[1].sequence - 1
+                    or fingerprint(tail[0]) != tail[1].previous_sha256
+                )
+            )
+        ):
+            raise LossControlError("Checkpoint loss chain is inconsistent.")
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            initial = self._read(conn)
+            if initial.sequence != 0 or (tail[0].sequence == 0 and tail[0] != initial):
+                raise LossControlError("Checkpoint restoration requires a fresh loss projection.")
+            conn.execute("DELETE FROM loss_states")
+            for state in tail:
+                self._insert(conn, state)
+            self._read(conn)
+
     def _apply(self, transform: Callable[[LossState], LossState]) -> LossState:
         try:
             with closing(self._connect()) as conn, conn:
