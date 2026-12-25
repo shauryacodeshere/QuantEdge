@@ -17,7 +17,7 @@ from quantedge.market_data import (
     ExchangeCalendar,
     InstrumentRegistry,
 )
-from quantedge.portfolio.contracts import OrderType, PortfolioEquitySnapshot
+from quantedge.portfolio.contracts import OrderSide, OrderType, PortfolioEquitySnapshot
 from quantedge.risk import (
     ConcentrationEvidence,
     InstrumentEvidence,
@@ -68,6 +68,8 @@ def run_governed_replay(
     before_decision: Callable[[ObservationBatch], None] | None = None,
     on_decision: Callable[[tuple[RiskDecision, ...]], None] | None = None,
     before_finish: Callable[[datetime], None] | None = None,
+    allow_entry_matching: Callable[[ObservationBatch], bool] | None = None,
+    allow_entry_admission: Callable[[ObservationBatch], bool] | None = None,
 ) -> GovernedReplayResult:
     """Recognize and protect fills, value and halt, then evaluate competing proposals."""
     policy = simulator.governed_policy
@@ -103,7 +105,12 @@ def run_governed_replay(
         )
         input_hash.update(observation_adapter.dump_json(canonical) + b"\n")
         at = batch.decision_time_utc
-        simulator.process_observation_batch(batch, calendar=calendar, registry=registry)
+        entry_matching = allow_entry_matching is None or allow_entry_matching(batch)
+        if not entry_matching:
+            simulator.cancel_operational_entries(at=at)
+        simulator.process_observation_batch(
+            batch, calendar=calendar, registry=registry, allow_buy_matching=entry_matching
+        )
         current = loss_monitor.state()
         if (current.status, current.reason) != (loss_state.status, loss_state.reason) or (
             simulator.causal_session_handling
@@ -192,6 +199,12 @@ def run_governed_replay(
             if current != loss_state:
                 transitions.append(current)
                 loss_state = current
+        if allow_entry_admission is not None and not allow_entry_admission(batch):
+            proposals = tuple(
+                proposal
+                for proposal in proposals
+                if all(leg.side != OrderSide.BUY for leg in proposal.intent.legs)
+            )
         if not proposals:
             if on_decision is not None:
                 on_decision(())

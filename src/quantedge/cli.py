@@ -169,6 +169,28 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_config_args(health_parser)
 
+    inspect_health_parser = subparsers.add_parser(
+        "health-inspect", help="Evaluate a local synthetic operational health fixture."
+    )
+    inspect_health_parser.add_argument("--evidence", type=Path, required=True)
+
+    record_alerts_parser = subparsers.add_parser(
+        "alerts-record", help="Record a local synthetic health evaluation in an alert store."
+    )
+    record_alerts_parser.add_argument("--store", type=Path, required=True)
+    record_alerts_parser.add_argument("--evidence", type=Path, required=True)
+    inspect_alerts_parser = subparsers.add_parser(
+        "alerts-inspect", help="Inspect active incidents or alert history in a local store."
+    )
+    inspect_alerts_parser.add_argument("--store", type=Path, required=True)
+    inspect_alerts_parser.add_argument("--history", action="store_true")
+    inspect_alerts_parser.add_argument("--limit", type=int, default=100)
+
+    operations_parser = subparsers.add_parser(
+        "operational-status", help="Inspect the latest projected synthetic execution readiness."
+    )
+    operations_parser.add_argument("--store", type=Path, required=True)
+
     auth_url_parser = subparsers.add_parser(
         "fyers-auth-url",
         help="Generate the manual FYERS v3 browser login URL and CSRF state.",
@@ -650,7 +672,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-5d9-verified-synthetic-durable-execution-recovery",
+        "phase": "phase-6a4-verified-synthetic-operational-monitoring-and-safeguards",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2852,6 +2874,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return dispatch(args)
     if args.command == "version":
         return _run_version()
+    if args.command == "operational-status":
+        from quantedge.monitoring.cli import inspect_operations
+
+        return inspect_operations(args.store)
+    if args.command == "alerts-record":
+        from quantedge.monitoring.cli import record_alerts
+
+        return record_alerts(args.store, args.evidence)
+    if args.command == "alerts-inspect":
+        from quantedge.monitoring.cli import inspect_alerts
+
+        return inspect_alerts(args.store, history=args.history, limit=args.limit)
+    if args.command == "health-inspect":
+        from quantedge.monitoring.cli import inspect_health
+
+        return inspect_health(args.evidence)
     if args.command == "health-check":
         return _run_health_check(config_file=args.config, env_file=args.env_file)
     if args.command == "fyers-auth-url":

@@ -62,6 +62,10 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 - Implement full failure-recovery and fail-closed test suites (`TESTING_POLICY.md`).
 
 ## Phase 6: Paper Trading, Broker Adapter & Monitoring
+- **6A.1 Offline operational health foundation.** Evaluate supplied synthetic evidence, enforce source-clock freshness and point-in-time exchange schedules, and report recommendations for blocking new exposure. Later Phase 6 work owns continuous collection, reporting and authorized adapter integration.
+- **6A.2 Persistent synthetic alert management.** Record incident lifecycle events, provide offline inspection and exercise delivery through a synthetic sink. External notification adapters remain future work.
+- **6A.3 Synthetic operational safeguards.** Gate pending BUY matching and new BUY admission in the opt-in durable governed warehouse runner using causal health evidence. Journal the verdicts and project them into persistent alerts. External collectors, live operation and broader runner integration remain separate.
+- **6A.3B Alert projection recovery.** Enforce a contiguous committed journal cursor and replay failed secondary writes in order.
 - Implement `execution` OMS (order state machine, idempotency, reconciliation) with a live-feed `paper` simulator.
 - Require a separately authorized paper-trading data source and validate rights before adapter selection. FYERS has explicitly denied paper and virtual trading use.
 - Implement `monitoring` alerts, feed-staleness detection, and automated daily reporting.
@@ -145,3 +149,7 @@ Phases 5D.6A–5D.8 provide transactional local execution journaling, synthetic 
 F8 work continues with authenticated real-broker evidence, replay and correction handling, clearing and operator reconciliation, and coordinated distributed recovery with cross-host ownership and fencing. Coverage of managed strategies, experiments and walk-forward runners remains separate. Strategy provenance covers the defining module and declared configuration. Imported external helpers and runtime closure values remain a verification limitation. F9 retains activation latency, minute-bar execution ordering and uncertain liquidity.
 
 Licensed independent raw history and verified point-in-time reference evidence remain prerequisites for authoritative evaluation. Confirm provider-specific archival, retention, processing and intended trading permissions before acquisition or deployment. FYERS paper, private real-time forward-testing and cross-broker restrictions remain in force. Global Datafeeds licensing and authenticity remain unresolved, and Upstox and NSE enquiries remain pending. Real ingestion and archival, authoritative execution, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md) · [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+### v0.11.0 verified synthetic operational monitoring and safeguards
+
+Phase 6A.4 independently approved the synthetic Phase 6A.1–6A.3B checkpoint. The release includes causal health assessment, durable alert management, readiness gates for governed warehouse BUYs and contiguous alert recovery. Continuous external collection, real broker connectivity, external notifications, authoritative execution, paper trading and live trading remain gated. [Audit and verification](PROGRESS.md)

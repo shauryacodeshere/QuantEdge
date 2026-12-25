@@ -80,6 +80,7 @@ from quantedge.features import (
     RegimeObservation,
 )
 from quantedge.market_data import IST, InstrumentRegistry, Timeframe
+from quantedge.monitoring.operational import OperationalCollector
 from quantedge.portfolio import (
     AccountingReport,
     ExecutionAtomicity,
@@ -715,6 +716,14 @@ def run_governed_warehouse_replay(
                 raise BacktestGovernanceError(
                     "Durable warehouse execution requires a journal lease."
                 )
+            evidence = ExecutionEvidence(sim, account, monitor)
+            operational = (
+                None
+                if durability.operational is None
+                else OperationalCollector(
+                    durability.operational, evidence, calendar, registry, config.instrument_ids
+                )
+            )
             recovery = WarehouseExecutionRecovery(
                 durability,
                 {
@@ -746,9 +755,10 @@ def run_governed_warehouse_replay(
                         commands[at].model_dump(mode="json") for at in sorted(commands)
                     ],
                 },
-                ExecutionEvidence(sim, account, monitor),
+                evidence,
                 config.start_time_utc,
                 verify_lease=verify_lease,
+                operational=operational,
                 fault_hook=_journal_fault_hook,
             )
             resources.callback(recovery.close)
@@ -980,6 +990,12 @@ def run_governed_warehouse_replay(
                 before_decision=None if recovery is None else before_decision,
                 on_decision=None if recovery is None else commit_decision,
                 before_finish=None if recovery is None else recovery.before_finish,
+                allow_entry_matching=None
+                if recovery is None or durability is None or durability.operational is None
+                else recovery.allow_entry_matching,
+                allow_entry_admission=None
+                if recovery is None or durability is None or durability.operational is None
+                else recovery.allow_entry_admission,
             )
         finally:
             batches.close()

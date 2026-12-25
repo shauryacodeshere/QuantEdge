@@ -676,3 +676,25 @@ A valid envelope checksum and an anchor receipt alone allowed a changed fee accu
 Bind source-clock chronology to original broker snapshots and rebuild it during local checkpoint recovery. Admit only evidenced missed-fill candidates. A governed stop from a recoverable entry remains a candidate when the parent fill establishes its linkage and causal order, and the simulator must regenerate the complete sequence during the trial. Keep ambiguous or unsafe broker history closed to new exposure.
 
 Use WAL, single-file inode checks, the current SQLite transaction fence and the existing warehouse process lease. Pin the strategy's defining module alongside existing provenance instead of traversing Python dependencies or introspecting closure values. Local file checks and digests rely on trusted filesystem custody. They do not provide external authentication, protection against wholesale replacement across openings, or a distributed lock.
+
+### ADR-080 — Evaluate operational health from explicit synthetic evidence
+
+Use a read-only inspection contract with an explicit cutoff and source clocks. Reuse the journal's existing loss and reconciliation contracts and evaluate feed expectations against observed calendar evidence. This lets an offline report distinguish a frozen heartbeat or stale reconciliation snapshot from a recent receipt and distinguish a verified closure from missing coverage.
+
+Keep the result advisory. Connecting monitoring to the order path would require independently verified collectors, durable evidence and operator procedures. The current result can recommend blocking new exposure while the existing risk and execution rules retain authority over inventory-backed protection. Automatic alerts, resets, broker connectivity and continuous monitoring remain separate work.
+
+### ADR-081 — Persist alert lifecycle and delivery independently
+
+Use a dedicated local SQLite incident projection, append-only lifecycle events and a transactional notification outbox. Commit the alert before calling a sink so a failed or interrupted delivery cannot erase critical incident evidence. Persist the attempt before calling the sink and retain a stable retry identity. A queue or external transport would add dependencies and delivery semantics outside the synthetic scope.
+
+Resolve only from newer verified health evidence and retain acknowledgment as an independent lifecycle event. Use a closed set of reason and check codes and digests for durable records and sink payloads. This preserves diagnostic evidence while excluding raw broker, risk and credential data. All enforcement stays with the existing execution, risk and reconciliation boundaries.
+
+### ADR-082 — Bind operational readiness to the synthetic warehouse decision journal
+
+Use a source-bound synthetic tape for independently observed broker and worker evidence. Derive market freshness from eligible candles and persistence and loss state from their existing owners. Keep separate pre-match and admission evaluations so data becoming available in a batch cannot retrospectively authorize a previously blocked pending BUY. Use existing cancellation, reservation and independent risk admission paths, with protective exits evaluated by their existing controls.
+
+Keep operational verdicts in the primary committed decision receipt. Update alerts as an idempotent secondary projection after commit and allow journal reconstruction to reapply them. This avoids a distributed transaction or making a delivery service part of the execution safety boundary. Recovery still verifies the execution journal and obtains matching synthetic broker evidence. A stale projection has no admission authority.
+
+### ADR-083 — Advance alert projection only through a contiguous journal prefix
+
+A successful write at a higher sequence previously hid a failed earlier write from restart replay. Check the next expected primary journal sequence inside the same transaction that persists incident and outbox effects. Project verified non-decision records as cursor-only steps so recovery markers cannot create artificial gaps. A replay can retry a failed suffix without reconstructing or overwriting previously recorded alert actions. Keep the earlier projector's unproven watermark visible only as a rebuild requirement and retain primary journal custody rules.

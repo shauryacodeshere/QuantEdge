@@ -108,7 +108,7 @@ flowchart TB
 | `risk` | Independent pre-trade & portfolio risk gating, kill switch | `core`, `market_data`, `portfolio` (read-only) | `strategies`, `models` |
 | `execution` | Order state machine, paper simulator, broker adapters behind ports | `core`, `market_data`, `risk` (enforces `RiskDecision`) | `strategies`, `models` (must never bypass `risk`) |
 | `analytics` | Read-only returns, risk, exposure, cost and episode evaluation | `core`, `market_data`, `portfolio`, `backtesting` artifacts, `storage` path helpers | `execution` |
-| `monitoring` | Data freshness checks, reconciliation drift detection, alerts, kill switch trigger | `core`, `risk`, `execution`, `portfolio` (read-only) | `strategies` |
+| `monitoring` | Operational evidence evaluation, advisory exposure recommendations and durable synthetic alerts. Continuous collection and external delivery are future work. | `core`, `market_data` calendars, read-only `risk`, reconciliation and recovery contracts | `strategies`, order or halt mutation |
 | `api` | Future FastAPI REST/WebSocket layer for dashboard | `analytics`, `monitoring`, `portfolio`, `risk` (read/control services) | Bypassing `risk` or embedding strategy logic |
 
 ---
@@ -436,3 +436,35 @@ A durable warehouse run binds the strategy class, declared configuration and com
 The release covers local synthetic journals and the sealed synthetic governed warehouse runner. SQLite transactions and a POSIX lease provide local ownership. Cross-host fencing, distributed recovery, authenticated real-broker order and clearing evidence, reconciliation of venue corrections, and operator repair remain future integration work. The retained event chain and full-chain replay assume trusted filesystem custody.
 
 Deterministic reconstruction remains sensitive to imported external helpers and runtime closure values. A candle establishes the evidence available at its recorded cutoff. It leaves execution ordering within the candle and venue liquidity unresolved. The synthetic release retains data licensing, real ingestion and archival, authoritative execution, paper trading and live execution gates.
+
+### Phase 6A.1 offline operational health
+
+`monitoring.health` evaluates a supplied synthetic evidence window at one explicit UTC cutoff. It reuses point-in-time exchange calendar revisions, the existing reconciliation report, and the loss admission derived from `LossState`. Synthetic recovery can supply its reconciliation and loss evidence through these same contracts. No separate financial state is maintained in monitoring. The input owns versioned policy thresholds and the inspector needs no application credentials or connectivity.
+
+The evaluation recommends blocking new exposure when any required check fails to establish healthy operation or the verified market is outside a continuous trading segment. The result has no authority to submit orders, alter halts or approve exits. Existing independent inventory, execution, risk and reconciliation rules govern protective exits. The local configuration `health-check` and synthetic evidence `health-inspect` remain separate commands.
+
+### Phase 6A.2 persistent operational alerts
+
+The alert store projects the Phase 6A.1 evaluator into local incidents. The SQLite adapter follows the existing operational storage pattern of WAL, full synchronization and immediate transactions, with a separate schema for alert custody. Incident updates, lifecycle events and pending notification records commit together. A separate transaction claims a delivery attempt before the sink is called. A failed or interrupted attempt leaves the original incident and event history durable. Retries reuse the notification ID. A sink should deduplicate by that ID because a crash after delivery can leave the result uncertain.
+
+Alert operations accept synthetic input only. Storage, inspection and delivery use an allowlisted envelope of typed check and reason codes, timestamps and digests. Raw health evidence, broker account identifiers, credentials and exception messages stay outside the envelope. Delivery uses a synthetic sink and has no external transport. Acknowledgment records operator review within the alert store. Resolution requires a newer verified check. Trading controls, emergency halts and reconciliation remain independently governed.
+
+### Phase 6A.3 operational safeguards in durable warehouse execution
+
+The opt-in `WarehouseDurability.operational` profile binds the synthetic heartbeat and independent broker snapshot tape and its health policy into the warehouse journal settings. The collector ages the oldest required instrument's accepted observed M1 mark, the synthetic worker's progress pulse and the broker account cutoff. Reconciliation uses the existing full-account comparator against a previously committed local cutoff. A current-cutoff snapshot waits until there is a matching committed local projection. Broker comparison validates snapshot age at observed receipt. The operational policy separately limits its use in later decisions. The primary journal head check provides persistence evidence and the existing loss monitor supplies risk evidence.
+
+The runner checks readiness before matching pending BUYs and again before admitting new BUY proposals. A pre-match failure cancels working entries through the existing lifecycle and disables BUY matching even if cancellation fails. Fresh evidence may permit a later proposal to enter ordinary independent risk admission. An unavailable primary journal stops continuation because it cannot durably recognize fills. When primary custody is intact, an operational block leaves eligible protective and emergency exits under their existing rules.
+
+Matching and admission reports commit in the decision receipt. The alert store projects committed receipts by execution sequence and can catch up by replaying them on restart. A secondary store or synthetic delivery failure cannot authorize a BUY or erase primary evidence. That projection is local and separate from the journal transaction. A primary custody failure is projected separately when the alert store is available. Existing warehouse recovery still requires a verified synthetic broker snapshot before continuation and retains its source-binding rules. Direct local journals and other replay runners have no new operational mode.
+
+### Phase 6A.3B contiguous alert projection recovery
+
+Project each verified committed journal sequence into the alert store, with resume and completion records advancing the cursor without producing health alerts. A failed secondary write leaves the cursor at the last successful transaction. Later writes cannot cross the gap. Restart replays the committed prefix in order and reattempts the missing projection before projecting later events. The primary journal, risk decisions and financial reconciliation remain independent of the secondary write.
+
+Decision cutoffs order alert projection. The separate alert action clock may advance for delivery or acknowledgment while projection is behind. That clock does not prevent backfill from applying the original journal cutoff. The status command reads reports, progress and incident state in one read transaction.
+
+### v0.11.0 synthetic monitoring release boundary
+
+The independent Phase 6A.4 audit returned GO for Phase 6A.1–6A.3B with 719 offline tests and 39 focused tests passing, and zero Critical, High or Medium findings. Release preparation addressed the Low alert database hardlink finding using the journal and lease convention of single-link regular files. The separate alert database and SQLite sidecars are checked at startup and before opening the projection store.
+
+A heartbeat contradiction remains in the retained evidence until a pulse advances both the accepted anchor's sequence and event time, with the event no later than receipt. Identical retries do not make a pulse newer. Admission requires that replacement evidence to be verified, healthy, and fresh, and all other readiness and risk gates still apply. Invalid legacy projection cursors require a fresh alert store rebuilt from a verified primary journal using compatible replay. Preserve the old alert store for incident history.

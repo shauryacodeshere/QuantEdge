@@ -3346,6 +3346,16 @@ class OhlcExecutionSimulator:
         )
 
     @_serialized
+    def cancel_operational_entries(self, *, at: datetime) -> None:
+        """Invalidate pre-fault BUY approvals using the existing order lifecycle."""
+        for order_id in self._pending_buy_ids():
+            try:
+                self.cancel_order(order_id, at_utc=at, reason="OPERATIONAL_READINESS_BLOCKED")
+            except Exception:
+                # Admission and matching stay closed if an entry reservation cannot unwind.
+                self._entry_controls_faulted = True
+
+    @_serialized
     def finish_governed_entries(self, *, at: datetime) -> None:
         if self._governed_policy is None:
             raise OrderExecutionError("This simulator has no governed replay.")

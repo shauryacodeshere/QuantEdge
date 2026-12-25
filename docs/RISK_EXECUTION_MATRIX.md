@@ -235,3 +235,15 @@ F8 remains open for actual broker integration, venue correction semantics, opera
 | L4 | Completed warehouse journals reject resume snapshots. |
 
 F8 remains open for real broker integration and broader runner adoption. F9 remains open for protection latency and intrabar uncertainty. Authoritative execution, real ingestion and archival, paper trading and live execution retain their existing restrictions.
+
+## Phase 6A.4 and v0.11.0 synthetic monitoring checkpoint
+
+The independent audit returned GO for synthetic Phase 6A.1–6A.3B with 719 offline tests and 39 focused tests passing and zero Critical, High or Medium findings. The Low hardlink finding was addressed during release preparation.
+
+| Boundary | Release disposition |
+| --- | --- |
+| Pending and new BUYs | Operational readiness and independent risk checks apply in the opt-in durable synthetic warehouse. A contradictory heartbeat requires a newer verified pulse before it can support readiness again. |
+| Protective exits | Existing inventory and authorization checks apply. Alert acknowledgment and delivery carry no authority over orders or loss halts. |
+| Alert custody | The alert database and its SQLite sidecars require single-link regular files. A rejected secondary write leaves the primary journal and execution enforcement independent. |
+| Projection recovery | Ordered replay preserves the contiguous cursor. An unverifiable legacy cursor requires a fresh alert store and verified compatible journal replay. |
+| External operation | Real broker connectivity, external notifications, authoritative execution, paper trading and live trading remain disabled. Real ingestion and archival remain gated. |

@@ -16,9 +16,11 @@ from pydantic import TypeAdapter, model_validator
 
 from quantedge.backtesting.broker_reconciliation import (
     BrokerBinding,
+    BrokerComparison,
     BrokerSnapshot,
     BrokerTimeline,
     LocalBrokerEvidence,
+    ReconciliationFinding,
     ReconciliationReport,
     ReconciliationStatus,
     compare_broker_snapshot,
@@ -30,8 +32,19 @@ from quantedge.backtesting.execution_event_log import (
     JournalCheckpoint,
     SQLiteExecutionLog,
 )
-from quantedge.backtesting.execution_recovery import ExecutionEvidence, RecoveredExecution
+from quantedge.backtesting.execution_recovery import (
+    ExecutionEvidence,
+    ExecutionJournalError,
+    RecoveredExecution,
+)
 from quantedge.backtesting.fingerprints import canonical_bytes, digest
+from quantedge.monitoring.alerts import AlertStore
+from quantedge.monitoring.health import HealthCheck, HealthEvaluation, HealthReason
+from quantedge.monitoring.operational import (
+    OperationalCollector,
+    OperationalDecision,
+    WarehouseOperational,
+)
 from quantedge.risk import RiskDecision
 from quantedge.risk.contracts import RiskContract, UtcTime
 from quantedge.strategies import ObservationBatch, Strategy
@@ -50,6 +63,7 @@ class WarehouseDurability:
     on_checkpoint: Callable[[RecoveredExecution], None] | None = None
     checkpoint_every: int | None = None
     use_checkpoint: bool = True
+    operational: WarehouseOperational | None = None
 
     def __post_init__(self) -> None:
         if self.checkpoint_every is not None and (
@@ -150,6 +164,27 @@ def warehouse_execution_lease(path: Path) -> Iterator[Callable[[], None]]:
         os.close(descriptor)
 
 
+def _verify_alert_storage(journal_path: Path, alert_path: Path) -> Path:
+    """Keep the secondary database and its SQLite files outside primary custody."""
+    suffixes = ("-wal", "-shm", "-journal")
+    primary = journal_path.resolve()
+    alert = alert_path.resolve()
+    owned = {primary.with_name(primary.name + suffix) for suffix in ("", ".lease", *suffixes)}
+    for suffix in ("", *suffixes):
+        path = alert.with_name(alert.name + suffix)
+        if path in owned:
+            raise OSError("Operational alerts require a separate database.")
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError(
+                "Operational alert database and sidecars require single-link regular files."
+            )
+    return alert
+
+
 class WarehouseExecutionRecovery:
     """Verify a committed prefix and append only new execution decisions."""
 
@@ -161,11 +196,22 @@ class WarehouseExecutionRecovery:
         opened_at: datetime,
         *,
         verify_lease: Callable[[], None],
+        operational: OperationalCollector | None = None,
         fault_hook: Callable[[str, datetime], None] | None = None,
     ) -> None:
         self._verify_lease = verify_lease
         self._verify_lease()
         self._options = options
+        self._operational = operational
+        self._matching: HealthEvaluation | None = None
+        self._operation: OperationalDecision | None = None
+        self._operational_broker = BrokerTimeline()
+        if operational is not None:
+            binding = {**binding, "operational_sha256": operational.options.binding_sha256}
+            try:
+                _verify_alert_storage(options.path, operational.options.alert_path)
+            except OSError as exc:
+                raise BacktestGovernanceError(str(exc)) from exc
         settings = canonical_bytes(
             {"schema_version": "1.0.0", **binding, "broker": options.broker.model_dump(mode="json")}
         ).decode()
@@ -207,6 +253,10 @@ class WarehouseExecutionRecovery:
                 )
             else:
                 self._log.initialize()
+        except (ExecutionJournalError, sqlite3.Error, OSError):
+            self._project_fault(opened_at, HealthCheck.PERSISTENCE, HealthReason.PROBE_FAILED)
+            self.close()
+            raise
         except BaseException:
             self.close()
             raise
@@ -230,7 +280,12 @@ class WarehouseExecutionRecovery:
         ):
             raise BacktestGovernanceError("Warehouse recovery input or decision cutoff changed.")
 
-    def _record(self, command: WarehouseEventInput, evidence: object) -> None:
+    def _record(
+        self,
+        command: WarehouseEventInput,
+        evidence: object,
+        operation: OperationalDecision | None = None,
+    ) -> None:
         self._verify_lease()
         self._expect(command)
         payload = canonical_bytes(evidence).decode()
@@ -241,6 +296,7 @@ class WarehouseExecutionRecovery:
                     "Rebuilt warehouse execution contradicts committed evidence."
                 )
             self._advance()
+            self._project_committed_event(pending.sequence, operation)
             return
         raw = canonical_bytes(command.model_dump(mode="json")).decode()
         try:
@@ -255,6 +311,7 @@ class WarehouseExecutionRecovery:
             raise BacktestGovernanceError("Cannot commit the warehouse decision.") from exc
         if self._fault_hook is not None:
             self._fault_hook("after_commit", command.at_utc)
+        self._project_committed_event(event.sequence, operation)
 
     def _reconcile(self, snapshot: BrokerSnapshot, next_at: datetime) -> ReconciliationReport:
         if snapshot.as_of_utc != self._at or not self._at <= snapshot.observed_at_utc <= next_at:
@@ -263,8 +320,22 @@ class WarehouseExecutionRecovery:
             raise BacktestGovernanceError(
                 "Warehouse recovery broker snapshot regressed or conflicted."
             )
+        comparison = self._compare_snapshot(snapshot, checked_at=snapshot.observed_at_utc)
+        if comparison.report.status != ReconciliationStatus.VERIFIED:
+            codes = sorted({row.code for row in comparison.report.findings})
+            raise BacktestGovernanceError(
+                f"Warehouse recovery requires verified broker reconciliation ({', '.join(codes)})."
+            )
+        self._timeline.record(snapshot)
+        self._broker_orders.update(comparison.order_links)
+        self._broker_fills.update(comparison.fill_links)
+        return comparison.report
+
+    def _compare_snapshot(
+        self, snapshot: BrokerSnapshot, *, checked_at: datetime
+    ) -> BrokerComparison:
         state = self._evidence.state(self._at)
-        comparison = compare_broker_snapshot(
+        return compare_broker_snapshot(
             self._options.broker,
             snapshot,
             LocalBrokerEvidence(
@@ -277,17 +348,103 @@ class WarehouseExecutionRecovery:
                 self._broker_orders,
                 self._broker_fills,
             ),
-            checked_at=snapshot.observed_at_utc,
+            checked_at=checked_at,
         )
-        if comparison.report.status != ReconciliationStatus.VERIFIED:
-            codes = sorted({row.code for row in comparison.report.findings})
-            raise BacktestGovernanceError(
-                f"Warehouse recovery requires verified broker reconciliation ({', '.join(codes)})."
-            )
-        self._timeline.record(snapshot)
-        self._broker_orders.update(comparison.order_links)
-        self._broker_fills.update(comparison.fill_links)
-        return comparison.report
+
+    def _alert_store(self) -> AlertStore:
+        if self._operational is None:
+            raise BacktestGovernanceError("Operational monitoring is disabled.")
+        path = _verify_alert_storage(self._log.path, self._operational.options.alert_path)
+        return AlertStore(path) if path.exists() else AlertStore.initialize(path)
+
+    @property
+    def _alert_binding(self) -> str:
+        return digest([str(self._log.path), self._log.settings_sha])
+
+    def _project_fault(self, at: datetime, check: HealthCheck, reason: HealthReason) -> None:
+        if self._operational is not None:
+            try:
+                self._alert_store().record_execution_fault(
+                    binding=self._alert_binding, at=at, check=check, reason=reason
+                )
+            except (OSError, ValueError, sqlite3.Error):
+                # A secondary alert database has no authority over primary execution custody.
+                return
+
+    def _project_committed_event(
+        self,
+        sequence: int,
+        operation: OperationalDecision | None,
+    ) -> None:
+        if self._operational is None:
+            return
+        try:
+            store = self._alert_store()
+            if operation is None:
+                store.record_execution_boundary(binding=self._alert_binding, sequence=sequence)
+            else:
+                store.record_execution(
+                    binding=self._alert_binding,
+                    sequence=sequence,
+                    matching=operation.matching,
+                    admission=operation.admission,
+                )
+        except (OSError, ValueError, sqlite3.Error):
+            # Continue primary execution. The secondary cursor remains at the gap
+            # until the committed prefix is replayed in order.
+            return
+
+    def allow_entry_matching(self, batch: ObservationBatch) -> bool:
+        collector = self._operational
+        if collector is None:
+            return True
+        at = batch.decision_time_utc
+        try:
+            self._verify_lease()
+            if self._pending is None:
+                with closing(self._log.connect()) as conn, conn:
+                    conn.execute("BEGIN")
+                    self._log.verify_current(conn)
+        except (BacktestGovernanceError, ExecutionJournalError, OSError, sqlite3.Error):
+            self._project_fault(at, HealthCheck.PERSISTENCE, HealthReason.PROBE_FAILED)
+            raise
+        for snapshot in collector.due_snapshots(at, committed_at=self._at):
+            comparison = self._compare_snapshot(snapshot, checked_at=snapshot.observed_at_utc)
+            report = comparison.report
+            monotonic = not self._operational_broker.conflicts(snapshot)
+            if not monotonic:
+                report = report.model_copy(
+                    update={
+                        "status": ReconciliationStatus.UNRESOLVED,
+                        "findings": (
+                            *report.findings,
+                            ReconciliationFinding(
+                                status=ReconciliationStatus.UNRESOLVED,
+                                code="snapshot_clock_or_sequence_conflict",
+                                identity="snapshot",
+                            ),
+                        ),
+                    }
+                )
+            elif comparison.usable:
+                self._operational_broker.record(snapshot)
+                if report.status == ReconciliationStatus.VERIFIED:
+                    self._broker_orders.update(comparison.order_links)
+                    self._broker_fills.update(comparison.fill_links)
+            collector.observe_broker(snapshot, report, usable=comparison.usable and monotonic)
+        self._matching = collector.evaluate(at, persisted_at=at)
+        return not self._matching.recommend_block_new_exposure
+
+    def allow_entry_admission(self, batch: ObservationBatch) -> bool:
+        if self._operational is None:
+            return True
+        if self._matching is None:
+            raise BacktestGovernanceError("Operational decision lacks a matching evaluation.")
+        self._operational.accept_batch(batch)
+        at = batch.decision_time_utc
+        admission = self._operational.evaluate(at, persisted_at=at)
+        self._operation = OperationalDecision(matching=self._matching, admission=admission)
+        return not admission.recommend_block_new_exposure
 
     def _before(self, command: WarehouseEventInput) -> None:
         self._verify_lease()
@@ -318,13 +475,22 @@ class WarehouseExecutionRecovery:
                 raise BacktestGovernanceError("Warehouse checkpoint anchor was not reproduced.")
             snapshot = self._options.resume_snapshot
             if snapshot is None:
+                self._project_fault(
+                    next_at, HealthCheck.RECONCILIATION, HealthReason.MISSING_EVIDENCE
+                )
                 raise BacktestGovernanceError(
                     "A verified broker snapshot is required to resume warehouse execution."
                 )
             snapshot = BrokerSnapshot.model_validate_json(snapshot.model_dump_json())
             # An earlier durable gate may exist if a crash happened before the next decision commit.
             already_recorded = snapshot == self._timeline.latest
-            report = self._reconcile(snapshot, next_at)
+            try:
+                report = self._reconcile(snapshot, next_at)
+            except BacktestGovernanceError:
+                self._project_fault(
+                    next_at, HealthCheck.RECONCILIATION, HealthReason.RECONCILIATION_UNRESOLVED
+                )
+                raise
             if not already_recorded:
                 self._record(
                     WarehouseEventInput(kind="resume", at_utc=next_at, snapshot=snapshot),
@@ -339,8 +505,14 @@ class WarehouseExecutionRecovery:
             at_utc=batch.decision_time_utc,
             observation_sha256=digest(_BATCH.dump_python(batch, mode="json")),
         )
-        self._before(command)
+        try:
+            self._before(command)
+        except (ExecutionJournalError, OSError, sqlite3.Error):
+            self._project_fault(command.at_utc, HealthCheck.PERSISTENCE, HealthReason.PROBE_FAILED)
+            raise
         self._active = command
+        self._matching = None
+        self._operation = None
 
     def commit_decision(
         self, decisions: tuple[RiskDecision, ...], strategy_evidence: dict[str, object]
@@ -371,12 +543,28 @@ class WarehouseExecutionRecovery:
                     "Rebuilt warehouse state contradicts its committed checkpoint."
                 )
             self._checkpoint = None
-        self._record(
-            command,
-            {"execution": receipt.model_dump(mode="json"), "strategy": strategy_evidence},
-        )
+        data = {"execution": receipt.model_dump(mode="json"), "strategy": strategy_evidence}
+        operation = self._operation
+        if self._operational is not None:
+            if operation is None:
+                if self._matching is None:
+                    raise BacktestGovernanceError("Missing operational decision evidence.")
+                # The simulator may terminate a session before the admission stage.
+                operation = OperationalDecision(matching=self._matching, admission=self._matching)
+            data["operational"] = operation.model_dump(mode="json")
+        try:
+            self._record(command, data, operation)
+        except (BacktestGovernanceError, ExecutionJournalError, OSError, sqlite3.Error):
+            self._project_fault(command.at_utc, HealthCheck.PERSISTENCE, HealthReason.PROBE_FAILED)
+            raise
         if save and payload is not None:
-            self._save_checkpoint(payload, command.at_utc)
+            try:
+                self._save_checkpoint(payload, command.at_utc)
+            except (BacktestGovernanceError, ExecutionJournalError, OSError, sqlite3.Error):
+                self._project_fault(
+                    command.at_utc, HealthCheck.PERSISTENCE, HealthReason.PROBE_FAILED
+                )
+                raise
         self._at = command.at_utc
         self._active = None
         if new and self._options.on_checkpoint is not None:

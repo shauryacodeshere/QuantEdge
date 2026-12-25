@@ -4,12 +4,12 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.10.0 — Verified Synthetic Durable Execution Recovery.** The CLI reports `phase-5d9-verified-synthetic-durable-execution-recovery`. The independent Phase 5D.9 audit returned GO for the scoped synthetic release with 680 offline tests passing.
+**v0.11.0 — Verified Synthetic Operational Monitoring and Safeguards.** The CLI reports `phase-6a4-verified-synthetic-operational-monitoring-and-safeguards`. The independent Phase 6A.4 audit returned GO for the scoped synthetic release.
 
-- An opt-in SQLite journal records synthetic orders, fills, charges, reservations, accounting and risk state. Verified checkpoints and full-chain replay preserve committed evidence and recover without duplicating fills or charges.
-- Synthetic broker reconciliation verifies complete, causal account snapshots before allowing new exposure. Governed warehouse recovery reconstructs strategy and feature state from the sealed dataset under a local process lease.
-- Phase 5D.8 hardened emergency command identity, broker chronology and fill classification, checkpoint accounting and DP fee verification, WAL and journal ownership, strategy module provenance, and the completed-journal boundary.
-- F8 remains open for real-broker reconciliation and clearing, distributed recovery and broader runner adoption. Strategy provenance binds the defining module and declared configuration. Imported external helpers and runtime closure state remain outside that binding. F9 retains protection latency, minute-bar ordering and liquidity uncertainty. [Execution scope](docs/RISK_EXECUTION_MATRIX.md) · [Release verification](docs/PROGRESS.md)
+- Offline health inspection assesses feed freshness, connectivity evidence, heartbeat progress, reconciliation, persistence and risk state at explicit cutoffs.
+- The durable synthetic warehouse checks operational readiness before matching and admitting BUYs. Protective exits retain independent authorization.
+- The persistent alert store projects committed decisions in order and retains incidents across restart. Notification delivery uses a synthetic sink. The release rejects hardlinked alert databases and sidecars.
+- Real broker connectivity, external notifications, authoritative execution, paper trading and live trading remain disabled. Licensed data, production recovery and intrabar execution uncertainty remain open. [Audit and release verification](docs/PROGRESS.md) · [Execution scope](docs/RISK_EXECUTION_MATRIX.md)
 
 The v0.7.0 research and ML capabilities are also included.
 

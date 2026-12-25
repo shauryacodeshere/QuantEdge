@@ -757,3 +757,67 @@ The CLI phase is `phase-5d9-verified-synthetic-durable-execution-recovery`. The 
 F8 remains open for real-broker acknowledgment and clearing semantics, authenticated evidence and operator workflows, distributed recovery and broader runner adoption. F9 retains protection activation latency, minute-bar ordering and uncertain venue liquidity. Licensed independent execution prices, verified historical reference data and provider-specific retention and processing permissions remain external prerequisites. Review the governing terms before acquisition or any planned use. Authoritative execution, real ingestion and archival, paper trading and live execution remain gated. [Provider readiness](PROVIDER_READINESS.md) · [Execution matrix](RISK_EXECUTION_MATRIX.md)
 
 Release preparation passed all 680 offline tests in 93.71 seconds and 22 targeted operational safety tests. The existing Joblib physical-core warning remained. Ruff lint and formatting, Mypy across 154 source files, offline lock consistency and installation, CLI version and local research-mode health checks passed. The reviewed release includes 34 files. Credential pattern checks and staged whitespace checks passed. No provider or broker was contacted.
+
+## Phase 6A.1 — Offline operational health foundation
+
+Phase 6A.1 is the offline first step of the roadmap's existing Phase 6 paper trading, broker adapter and monitoring work. It adds deterministic healthy, degraded, critical and unknown assessments for data freshness, broker connectivity, execution heartbeat, reconciliation, persistence and loss risk. It reuses existing calendar, reconciliation and loss contracts and distinguishes verified exchange closures from missing coverage. Verified emergency halts remain critical, and a newly verified recovery input can restore health. Reports recommend blocking new exposure without changing any independent exit authorization or operational gate.
+
+Run the synthetic demonstration from the project root.
+
+```bash
+fixture_dir=$(mktemp -d)
+uv run --offline --locked python -m scripts.benchmark_phase6a1 --write-fixture "$fixture_dir/health.json"
+uv run --offline --locked quantedge health-inspect --evidence "$fixture_dir/health.json"
+```
+
+The benchmark evaluated 482 observations 300 times in 0.760 seconds, about 395 evaluations or 190,304 observation visits per second. Peak process RSS was 135.1 MiB including imports and synthetic setup. The benchmark and offline CLI reproduced the same evaluation fingerprint. This benchmark measures in-process evaluation of retained synthetic inputs. Collection, notification delivery, external authentication and operational enforcement remain outside this phase.
+
+Verification passed with 699 offline tests in 86.90 seconds, including 19 new operational health cases. The 35-test focused health, CLI and configuration run passed. Ruff lint and formatting, Mypy across 156 source files, offline lock consistency and Git whitespace checks passed. The offline CLI reported unknown when the supplied connectivity evidence was unverified and recommended blocking new exposure. The existing Joblib physical-core warning remained. Version stays at v0.10.0, HEAD stays at `3d7bcc5`, and staging is empty.
+
+## Phase 6A.2 — Persistent synthetic operational alerts
+
+Added local incidents and an auditable notification outbox driven by Phase 6A.1 health checks, loss evidence and reconciliation discrepancies. Stable episode IDs, exact duplicate suppression, sticky severity, escalation, notification cooldowns and retry identities persist across restart. Acknowledgment leaves the incident active. Only a newer verified check can resolve it. Critical incidents and attempt evidence remain durable when a synthetic sink fails or is interrupted. Stored and delivered records exclude raw account, credential and sink error data.
+
+Use a local Phase 6A.1 synthetic health JSON file to record an evaluation and inspect active incidents or recent history.
+
+```bash
+uv run --offline --locked quantedge alerts-record --store /tmp/qe-alerts.sqlite --evidence health.json
+uv run --offline --locked quantedge alerts-inspect --store /tmp/qe-alerts.sqlite
+uv run --offline --locked quantedge alerts-inspect --store /tmp/qe-alerts.sqlite --history
+```
+
+The Python API exposes `AlertStore.acknowledge`, `AlertStore.resolve` and `AlertStore.deliver_next`. The bounded benchmark ran 300 health evaluations across 30 episodes, committed 420 lifecycle events and delivered 120 synthetic notifications in 0.645 seconds. Reopening and reading history took 1.5 ms. The database used 299,008 bytes and peak process RSS was 134.9 MiB. External notifications, continuous collection and distributed delivery remain outside this phase. [Benchmark script](../scripts/benchmark_phase6a2.py)
+
+Verification passed with 705 offline tests in 90.27 seconds, including six new alert cases. All 30 focused alert, health and CLI tests passed. Ruff lint and formatting, Mypy across 157 source files, offline lock consistency and Git whitespace checks passed. The existing Joblib physical-core warning remained. Version stays at v0.10.0, HEAD stays at `3d7bcc5`, and the staging index is empty.
+
+## Phase 6A.3 — Integrated synthetic operational safeguards
+
+Opt-in durable warehouse replay now generates causal health evaluations and checks readiness before pending BUY matching and new BUY admission. It validates explicitly supplied synthetic heartbeat and broker tapes against the processing cutoff, uses eligible observed M1 marks for the complete required universe and reuses journal verification, reconciliation and independent loss state. A blocked pending BUY is cancelled through the existing lifecycle. Protective and emergency exits retain independent execution rules. Recovery must verify its committed prefix and broker evidence before new exposure, and a notification failure cannot open admission.
+
+Both operational reports are written into committed decisions and projected into the persistent alert store. Restart can reconstruct the projection. Journal custody faults stop continuation and are recorded separately when the alert store is available. The synthetic status command reads the last projected decision and active incidents with `uv run --offline --locked quantedge operational-status --store PATH`.
+
+The four-session benchmark processed 56 candles and 60 cutoffs. Baseline replay with snapshot capture took 0.365 seconds and safeguarded replay took 0.423 seconds. Peak process RSS across both runs was 181.8 MiB, the safeguarded journal used 540,672 bytes and the alert database used 49,152 bytes. The offline status read took 0.52 ms. Both runs produced the same execution and accounting fingerprints, one fill, ₹1.20 charges and ₹9,998.80 equity. This bounded comparison includes baseline snapshot collection and secondary projection overhead. [Benchmark script](../scripts/benchmark_phase6a3.py)
+
+The mode requires the durable synthetic warehouse runner, matching sealed inputs and a fixed independently observed evidence tape. It does not add a collector for real brokers, actual notifications or authorization for real data or trading. The offline status is a projection and can lag when its store is unavailable. Minute-bar and production recovery limitations remain open.
+
+Verification completed during Phase 6A.3 handover passed 713 offline tests in 1m39s (including 33 focused Phase 6A tests: 19 health, 6 alert, 8 warehouse operations). Ruff lint and formatting (287 files), Mypy (158 source files), offline lock consistency (35 packages), tracked and untracked whitespace checks, CLI version (`0.10.0`) and offline research-mode health-check passed. Handover benchmark reproduction matched identical execution (`2a5d9072...`) and accounting (`6ea726e3...`) fingerprints (`0.317s` baseline, `0.459s` guarded, `0.61 ms` status read, `174.5 MiB` RSS, `540,672 B` journal, `49,152 B` alert DB, 1 fill, ₹1.20 charges, ₹9,998.80 equity). Version remains v0.10.0, HEAD remains `3d7bcc5` and the staging index is empty.
+
+## Phase 6A.3B — Alert projection recovery remediation
+
+Reproduced the defect with an injected SQLite write failure at sequence 2. Before the fix, sequence 3 advanced the cursor and restart left the critical alert absent. The projector now requires a contiguous committed journal prefix and commits alert state, outbox entries and progress together. Resume and completion records advance progress without raising health alerts. Restart repairs a failed projection in order, and repeated recovery leaves incident and notification identities stable. Delivery or acknowledgment at a later time no longer prevents backfill. The primary execution journal and independent risk gates remain outside the secondary write boundary.
+
+The regressions cover temporary storage failure, interruption on either side of the cursor update, interruption after the primary commit, successful subsequent projections, acknowledgment and delivery while projection is behind, and repeated recovery. Earlier alert stores with an unproven cursor are flagged for rebuild and their history is retained.
+
+The 60-decision synthetic benchmark reproduced execution fingerprint `2a5d9072…` and accounting fingerprint `6ea726e3…`, with one fill, ₹1.20 charges and ₹9,998.80 equity. Projection reached journal sequence 61, including the completion marker. Baseline replay took 0.278 seconds and safeguarded replay took 0.400 seconds. Peak process RSS across both runs was 174.7 MiB.
+
+Verification passed with 719 offline tests in 90.86 seconds, including six new regressions. All 39 focused monitoring tests and 22 operational-gate checks passed. Ruff lint and formatting, Mypy across 158 source files, offline lock consistency and tracked and untracked Git whitespace checks passed. The existing Joblib physical-core warning remained. A corrupt secondary cursor could not authorize an unsafe BUY. Version remains v0.10.0 at `3d7bcc5`, and the staging index is empty.
+
+## v0.11.0 — Verified Synthetic Operational Monitoring and Safeguards
+
+The owner approved the independent Phase 6A.4 GO verdict for synthetic Phase 6A.1–6A.3B. The audit passed 719 offline tests and 39 focused tests with zero Critical, High or Medium findings. The CLI phase is `phase-6a4-verified-synthetic-operational-monitoring-and-safeguards`.
+
+Release preparation reproduced the Low hardlink finding and added startup and projection-time checks for alert database custody, plus targeted regressions. The alert store retains a contiguous transactional cursor. An unverifiable legacy cursor is flagged for rebuild into a fresh alert store from the verified primary journal with a compatible implementation. Existing alert history stays in the original store.
+
+A heartbeat conflict stays visible until a pulse advances both the accepted anchor's sequence and event time with valid receipt chronology. A verified fresh replacement must still satisfy ordinary readiness checks, independent reconciliation and risk controls. Real broker connectivity, external notifications, authoritative execution, paper trading and live trading remain disabled. Real ingestion and archival remain gated. [Architecture](ARCHITECTURE.md) · [Execution matrix](RISK_EXECUTION_MATRIX.md)
+
+Release verification passed 722 offline tests in 92.49 seconds, including three new hardlink regressions, plus 47 focused monitoring and CLI tests and 22 operational-gate checks. Ruff lint and formatting, Mypy across 158 source files, offline lock consistency and installation, and staged whitespace and credential-pattern checks passed. The existing Joblib physical-core warning remained. CLI version and the offline research-mode health check passed. The 60-decision benchmark retained execution fingerprint `2a5d9072…` and accounting fingerprint `6ea726e3…`, with ₹1.20 in charges and ₹9,998.80 equity. All 28 reviewed release files exclude credential files, datasets, operational databases and generated artifacts.
