@@ -56,3 +56,8 @@ reports/*
 .DS_Store
 .vscode/
 .idea/
+
+# Frontend dependencies and test artifacts
+node_modules/
+dashboard/test-results/
+dashboard/coverage/

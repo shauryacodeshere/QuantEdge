@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from stat import S_ISREG
 from typing import Annotated, Literal, Protocol
 
 from pydantic import Field
@@ -124,11 +125,123 @@ def _stamp(at: datetime) -> str:
     return _utc(at).isoformat(timespec="microseconds")
 
 
-class AlertStore:
-    """SQLite lifecycle and outbox for one synthetic operating scope."""
+class AlertProjection(RiskContract):
+    last_projected_journal_sequence: int
+    projection_rebuild_required: bool
+    latest_matching: HealthEvaluation | None
+    latest_admission: HealthEvaluation | None
+    execution_fault_pending: bool
+
+
+class AlertStoreReader:
+    """Read-only SQLite capability with no initialization or migration path."""
 
     def __init__(self, path: Path) -> None:
         self.path = path.resolve()
+
+    @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        if not S_ISREG(self.path.stat().st_mode):
+            raise OSError("Alert store path must refer to a regular file.")
+        with closing(
+            sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+        ) as conn:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("PRAGMA trusted_schema = OFF")
+            if (
+                conn.execute("PRAGMA application_id").fetchone()[0],
+                conn.execute("PRAGMA user_version").fetchone()[0],
+            ) != (_APP_ID, 1):
+                raise AlertStoreError("Unsupported alert database.")
+            yield conn
+
+    @staticmethod
+    def _get(conn: sqlite3.Connection, key: str) -> str | None:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def _execution_sequence(self, conn: sqlite3.Connection) -> int:
+        try:
+            sequence = int(self._get(conn, "execution_sequence") or 0)
+        except ValueError as exc:
+            raise AlertStoreError("Invalid persisted alert projection cursor.") from exc
+        if sequence < 0:
+            raise AlertStoreError("Invalid persisted alert projection cursor.")
+        return sequence
+
+    def _projection(self, conn: sqlite3.Connection) -> AlertProjection:
+        def read(key: str) -> HealthEvaluation | None:
+            payload = self._get(conn, key)
+            return None if payload is None else HealthEvaluation.model_validate_json(payload)
+
+        sequence = self._execution_sequence(conn)
+        rebuild = sequence > 0 and self._get(conn, "execution_projection_version") != "2"
+        return AlertProjection(
+            last_projected_journal_sequence=0 if rebuild else sequence,
+            projection_rebuild_required=rebuild,
+            latest_matching=None if rebuild else read("execution_matching"),
+            latest_admission=None if rebuild else read("execution_admission"),
+            execution_fault_pending=bool(self._get(conn, "execution_fault")),
+        )
+
+    def projection(self) -> AlertProjection:
+        with self._read() as conn:
+            conn.execute("BEGIN")
+            return self._projection(conn)
+
+    @staticmethod
+    def _active(conn: sqlite3.Connection, *, limit: int, offset: int = 0) -> tuple[Incident, ...]:
+        return tuple(
+            Incident.model_validate_json(row[0])
+            for row in conn.execute(
+                """SELECT payload FROM incidents WHERE resolved IS NULL
+                   ORDER BY check_name LIMIT ? OFFSET ?""",
+                (limit, offset),
+            )
+        )
+
+    def operational_status(self) -> dict[str, object]:
+        """Retain the existing CLI view with a single SQLite read snapshot."""
+        with self._read() as conn:
+            conn.execute("BEGIN")
+            projection = self._projection(conn)
+            result = projection.model_dump(mode="json")
+            for key, report in (
+                ("latest_matching", projection.latest_matching),
+                ("latest_admission", projection.latest_admission),
+            ):
+                if report is not None:
+                    result[key]["fingerprint_sha256"] = report.fingerprint_sha256
+            result["scope"] = "synthetic"
+            result["active_incidents"] = [
+                row.model_dump(mode="json") for row in self._active(conn, limit=1000)
+            ]
+            return result
+
+    def active(self, *, limit: int = 100, offset: int = 0) -> tuple[Incident, ...]:
+        self._validate_page(limit, offset)
+        with self._read() as conn:
+            return self._active(conn, limit=limit, offset=offset)
+
+    def history(self, *, limit: int = 100, offset: int = 0) -> tuple[AlertEvent, ...]:
+        self._validate_page(limit, offset)
+        with self._read() as conn:
+            return tuple(
+                AlertEvent.model_validate_json(row[0])
+                for row in conn.execute(
+                    "SELECT payload FROM events ORDER BY seq DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                )
+            )
+
+    @staticmethod
+    def _validate_page(limit: int, offset: int) -> None:
+        if not 1 <= limit <= 1000 or not 0 <= offset <= 10_000:
+            raise AlertStoreError("Invalid alert inspection page.")
+
+
+class AlertStore(AlertStoreReader):
+    """SQLite lifecycle and outbox for one synthetic operating scope."""
 
     @classmethod
     def initialize(cls, path: Path, policy: AlertPolicy | None = None) -> "AlertStore":
@@ -159,8 +272,8 @@ class AlertStore:
         return store
 
     @contextmanager
-    def _connect(self, *, write: bool, create: bool = False) -> Iterator[sqlite3.Connection]:
-        mode = "rwc" if create else "rw" if write else "ro"
+    def _connect(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
+        mode = "rwc" if create else "rw"
         with closing(sqlite3.connect(f"{self.path.as_uri()}?mode={mode}", uri=True)) as conn:
             identity = conn.execute("PRAGMA application_id").fetchone()[0]
             version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -175,21 +288,15 @@ class AlertStore:
                     raise AlertStoreError("Alert database requires WAL.")
             elif (identity, version) != (_APP_ID, 1):
                 raise AlertStoreError("Unsupported alert database.")
-            if write:
-                conn.execute("PRAGMA synchronous = FULL")
-                conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("PRAGMA synchronous = FULL")
+            conn.execute("PRAGMA foreign_keys = ON")
             yield conn
 
     @contextmanager
     def _write(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
-        with self._connect(write=True, create=create) as conn, conn:
+        with self._connect(create=create) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
-
-    @staticmethod
-    def _get(conn: sqlite3.Connection, key: str) -> str | None:
-        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return None if row is None else str(row[0])
 
     @staticmethod
     def _set(conn: sqlite3.Connection, key: str, value: str) -> None:
@@ -419,15 +526,6 @@ class AlertStore:
         elif owner != binding:
             raise AlertStoreError("Alert store is bound to a different execution journal.")
 
-    def _execution_sequence(self, conn: sqlite3.Connection) -> int:
-        try:
-            sequence = int(self._get(conn, "execution_sequence") or 0)
-        except ValueError as exc:
-            raise AlertStoreError("Invalid persisted alert projection cursor.") from exc
-        if sequence < 0:
-            raise AlertStoreError("Invalid persisted alert projection cursor.")
-        return sequence
-
     def _start_projection(self, conn: sqlite3.Connection, binding: str, sequence: int) -> bool:
         self._bind_execution(conn, binding)
         previous = self._execution_sequence(conn)
@@ -486,38 +584,6 @@ class AlertStore:
                 conn, check, HealthState.CRITICAL, reason, when, evidence, self._policy(conn)
             )
             self._set(conn, "execution_fault", evidence)
-
-    def operational_status(self) -> dict[str, object]:
-        """Read the last committed operational evidence reflected by this store."""
-        with self._connect(write=False) as conn:
-            conn.execute("BEGIN")
-
-            def read(key: str) -> dict[str, object] | None:
-                payload = self._get(conn, key)
-                if payload is None:
-                    return None
-                report = HealthEvaluation.model_validate_json(payload)
-                return {
-                    **report.model_dump(mode="json"),
-                    "fingerprint_sha256": report.fingerprint_sha256,
-                }
-
-            sequence = self._execution_sequence(conn)
-            rebuild = sequence > 0 and self._get(conn, "execution_projection_version") != "2"
-            return {
-                "scope": "synthetic",
-                "last_projected_journal_sequence": 0 if rebuild else sequence,
-                "projection_rebuild_required": rebuild,
-                "latest_matching": None if rebuild else read("execution_matching"),
-                "latest_admission": None if rebuild else read("execution_admission"),
-                "execution_fault_pending": bool(self._get(conn, "execution_fault")),
-                "active_incidents": [
-                    Incident.model_validate_json(row[0]).model_dump(mode="json")
-                    for row in conn.execute(
-                        "SELECT payload FROM incidents WHERE resolved IS NULL ORDER BY check_name"
-                    )
-                ],
-            }
 
     def acknowledge(self, incident_id: str, *, at: datetime) -> Incident:
         with self._write() as conn:
@@ -615,31 +681,3 @@ class AlertStore:
                 notification_id=identity,
             )
         return True
-
-    def active(self, *, limit: int = 100) -> tuple[Incident, ...]:
-        self._validate_limit(limit)
-        with self._connect(write=False) as conn:
-            return tuple(
-                Incident.model_validate_json(row[0])
-                for row in conn.execute(
-                    """SELECT payload FROM incidents WHERE resolved IS NULL
-                   ORDER BY check_name LIMIT ?""",
-                    (limit,),
-                )
-            )
-
-    def history(self, *, limit: int = 100) -> tuple[AlertEvent, ...]:
-        self._validate_limit(limit)
-        with self._connect(write=False) as conn:
-            return tuple(
-                AlertEvent.model_validate_json(row[0])
-                for row in conn.execute(
-                    "SELECT payload FROM events ORDER BY seq DESC LIMIT ?",
-                    (limit,),
-                )
-            )
-
-    @staticmethod
-    def _validate_limit(limit: int) -> None:
-        if not 1 <= limit <= 1000:
-            raise AlertStoreError("Alert inspection limit must be between 1 and 1000.")

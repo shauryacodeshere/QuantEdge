@@ -75,7 +75,9 @@ Each phase ends with explicit verification gates. No phase advances into live tr
 - Implement futures rollover mechanics, multi-leg option `Strategy`/`OrderIntent` execution modeling, SPAN/exposure margin tracking, portfolio Greeks risk limits, and NSE F&O expiry/settlement rules.
 
 ## Phase 8: Web Dashboard, Operational Database & Conditional Live Deployment
-- Add PostgreSQL operational persistence, FastAPI backend (`api`), React + TypeScript private dashboard (`dashboard`), and Docker deployment configs (`deployment`).
+- **Phase 8A.1 — Minimal Read-Only API Foundation.** Optional loopback-only FastAPI serves synthetic system and monitoring status and paginated alerts through existing SQLite readers.
+- **Phase 8A.2 — Read-Only Historical Data API.** Inspect warehouse, quality, reference and ingestion evidence through existing local stores. Authorized vendor acquisition and real-history validation remain pending.
+- **Deferred Phase 8 work** includes the React + TypeScript private dashboard (`dashboard`), PostgreSQL operational persistence, Docker (`deployment`), authenticated remote serving, broader APIs, and any separately authorized operator controls.
 - **Conditional Live Gate:** Only after owner approval of risk thresholds, successful paper-trading validation, and full reconciliation/kill-switch verification may `live` mode be unlocked with micro-capital staging.
 
 Phase 3F.1 provides exploratory synthetic walk-forward validation. Phase 3E.2 real-data optimization and Phase 3F.2 authoritative out-of-sample evaluation remain pending. Their prerequisites include real-data licensing and acquisition, point-in-time reference data, protection latency and execution realism, and review of uniform random subset sampling and orphaned experiment artifact reconciliation.
@@ -153,3 +155,11 @@ Licensed independent raw history and verified point-in-time reference evidence r
 ### v0.11.0 verified synthetic operational monitoring and safeguards
 
 Phase 6A.4 independently approved the synthetic Phase 6A.1–6A.3B checkpoint. The release includes causal health assessment, durable alert management, readiness gates for governed warehouse BUYs and contiguous alert recovery. Continuous external collection, real broker connectivity, external notifications, authoritative execution, paper trading and live trading remain gated. [Audit and verification](PROGRESS.md)
+
+### Phase 8A — Read-Only Local API and Research Dashboard *(Offline Slice of Phase 8)*
+
+- **8A.1 *(Complete)*:** Optional `api` extra, loopback-only `quantedge api-serve`, system/monitoring/alert GET endpoints.
+- **8A.2 *(Complete)*:** 20 GET endpoints for warehouse, quality, reference data, and ingestion ops.
+- **8A.3 *(Complete)*:** 18 GET endpoints for backtests, equity/drawdown, trades/costs, execution/protection diagnostics, analytics reports/benchmarks, optimization experiments/Pareto, walk-forward folds/stability, and synthetic ML model metadata/opaque-checksum verification.
+- **8A.4 *(Complete — Local Offline Verified)*:** React 19 + TypeScript + Vite + TanStack Query + Tailwind CSS + Lightweight Charts read-only dashboard (`dashboard/`) consuming all 42 GET endpoints via OpenAPI-generated TypeScript contracts and a strict loopback Vite proxy (zero CORS weakening, zero execution controls).
+- **8A.5 & 8A.5B *(Complete — v0.12.0 Released, Scoped GO)*:** Independent audit & remediation resolved `H1`–`H3`, `M1`–`M4`, and `L1`–`L6` (exact `Host`/`Origin` pairing + `Sec-Fetch-Site` + loopback target validation, 64 KiB streaming model checksums, column-pruned deep equity pagination up to `1,000,000`, shared `HeavyOpLimiter` + Pareto/stability bounds, corrupt run isolation, `vitest@5.1.2` + `jsdom@29.1.1` with 0 npm audit advisories, byte-reproducible OpenAPI, favicon, exact `%` formatting & tooltip truncation). Remote auth, PostgreSQL, Docker, external data acquisition, and execution remain deferred.

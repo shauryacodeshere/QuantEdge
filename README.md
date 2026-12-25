@@ -4,7 +4,9 @@
 
 Its primary objective is **robust, risk-adjusted profitability after transaction costs** — prioritizing correctness, statistical rigor, maintainability, security, and capital preservation over development speed.
 
-**v0.11.0 — Verified Synthetic Operational Monitoring and Safeguards.** The CLI reports `phase-6a4-verified-synthetic-operational-monitoring-and-safeguards`. The independent Phase 6A.4 audit returned GO for the scoped synthetic release.
+**v0.12.0 — Verified Local Research Dashboard.** The CLI reports `phase-8a5b-verified-local-research-dashboard`. Independent audit Phase 8A.5B returned **GO** scoped strictly to local, loopback-only, read-only research inspection across Phases 8A.1–8A.4 (42 `GET`-only FastAPI endpoints and a React 19 + TypeScript + Vite dashboard under `dashboard/`).
+
+**v0.11.0 capabilities preserved:** Verified synthetic operational monitoring and safeguards (`phase-6a4-verified-synthetic-operational-monitoring-and-safeguards`).
 
 - Offline health inspection assesses feed freshness, connectivity evidence, heartbeat progress, reconciliation, persistence and risk state at explicit cutoffs.
 - The durable synthetic warehouse checks operational readiness before matching and admitting BUYs. Protective exits retain independent authorization.
@@ -41,7 +43,7 @@ The existing causal feature engine, strategy plugins, passive baselines and exec
 - **Language & Tooling**: Python 3.12, `uv`, `pytest`, `ruff`, `mypy` (strict mode)
 - **Validation & Settings**: `pydantic`, `pydantic-settings`
 - **Data & Analytics**: `polars`, `numpy`, Apache Parquet, `duckdb`, `pyarrow`, `httpx`, `pandas` (interop only)
-- **Operational State & UI (Future Phases)**: PostgreSQL, FastAPI, React + TypeScript, Docker
+- **Local operational inspection** uses the optional FastAPI and Uvicorn extra. PostgreSQL, React + TypeScript and Docker remain planned.
 - **Primary Market Data Provider (Phase 1B Verified Foundation)**: FYERS v3 read-only REST integration behind provider-independent `ingestion` ports (24-attempt live probe verified on Standard plan; bulk ingestion pending Phase 1C)
 
 ---
@@ -85,6 +87,71 @@ The existing causal feature engine, strategy plugins, passive baselines and exec
    uv run ruff format --check .
    uv run mypy src
    ```
+
+---
+
+## Local read-only API
+
+Install the optional API dependencies and start a local research server. Give it the path to an existing synthetic alert store to inspect monitoring evidence.
+
+```bash
+uv sync --locked --extra api
+uv run --locked --extra api quantedge api-serve --host 127.0.0.1 --port 8000 \
+  --alert-store /path/to/existing/alerts.sqlite
+```
+
+Query the endpoints from a second terminal.
+
+```bash
+curl http://127.0.0.1:8000/api/v1/system/status
+curl http://127.0.0.1:8000/api/v1/monitoring/status
+curl 'http://127.0.0.1:8000/api/v1/monitoring/alerts/active?limit=20'
+curl 'http://127.0.0.1:8000/api/v1/monitoring/alerts/history?limit=20&offset=0'
+```
+
+System status works without an alert store. Monitoring endpoints return a sanitized HTTP 503 when the store is absent, unavailable or invalid. A legacy store can still serve alert history while status reports `rebuild_required`. The monitoring status exposes the last projected sequence and the age of the last decision. Event lag is unknown because the API does not verify the primary journal head.
+
+The server accepts only `127.0.0.1` or `::1` as bind addresses and trusts local processes. System and monitoring responses describe synthetic research. The historical data routes inspect the locally configured warehouse and related stores. [Response contracts](docs/DATA_CONTRACTS.md#phase-8a1-local-read-only-api-100)
+
+### Inspect locally acquired historical data
+
+Start the same server with `--config /path/to/local.toml` when the warehouse is outside the default data directory. The existing `warehouse_root`, `warehouse_catalog_path`, `reference_db_path` and `ingestion_ops_db_path` settings select the local stores. Use data you are authorized to hold and inspect.
+
+```bash
+curl http://127.0.0.1:8000/api/v1/warehouse/datasets
+curl -G 'http://127.0.0.1:8000/api/v1/warehouse/datasets/DATASET/VERSION/candles' \
+  --data-urlencode 'instrument_id=NSE:EQ:RELIANCE' --data-urlencode 'timeframe=1m' \
+  --data-urlencode 'start=2025-10-20T09:15:00+05:30' \
+  --data-urlencode 'end=2025-10-20T15:30:00+05:30' --data-urlencode 'limit=500'
+curl http://127.0.0.1:8000/api/v1/quality/datasets/DATASET/VERSION/reports
+curl 'http://127.0.0.1:8000/api/v1/reference/calendar?start=2025-10-20&end=2025-10-31'
+curl http://127.0.0.1:8000/api/v1/ingestion/plans
+```
+
+Standard pages allow 1–100 items. Candle pages allow up to 2,000 and return OHLC as exact decimal strings. Inspect `next_offset` to continue, and use the returned snapshot identity and readiness evidence when interpreting results. [Endpoint and response reference](docs/DATA_CONTRACTS.md#phase-8a2-historical-inspection-api-100)
+
+Run API-inclusive checks with `uv run --offline --locked --extra api pytest` and `uv run --offline --locked --extra api mypy src` after the dependencies are cached.
+
+### Local read-only dashboard (Phase 8A.4, v0.12.0)
+
+The React 19 + TypeScript + Vite dashboard under `dashboard/` consumes all 42 `GET`-only endpoints through a strict loopback proxy (`127.0.0.1:5173` → `http://127.0.0.1:8000`) with exact `Host`/`Origin` pairing, Fetch Metadata (`Sec-Fetch-Site`) validation, `cors: false`, `followRedirects: false`, zero execution/mutation controls, and exact string-encoded `Decimal` display formatting.
+
+```bash
+# Terminal 1 — Start the loopback-only read-only API (optional stores selected via flags/--config)
+uv run --locked --extra api quantedge api-serve --host 127.0.0.1 --port 8000 \
+  --config configs/research.toml \
+  --alert-store /path/to/alerts.sqlite \
+  --experiment-registry /path/to/research.sqlite \
+  --model-registry /path/to/model_registry
+
+# Terminal 2 — Install dependencies (once) and start the Vite dev server
+npm --prefix dashboard install
+npm --prefix dashboard run dev
+```
+
+Open `http://127.0.0.1:5173/` locally. Set `QUANTEDGE_API_URL` only to an explicit `http://` loopback target (`127.0.0.1`, `[::1]`, or `localhost`). Optional stores (`--alert-store`, `--experiment-registry`, `--model-registry`, warehouse/reference/ingestion paths in `--config`) fail closed with sanitized HTTP `503` when omitted or missing. Regenerate OpenAPI TypeScript contracts after API changes with `npm --prefix dashboard run codegen`.
+
+**Approved Scope & Remaining Limitations:** Cleared strictly for local loopback read-only research inspection. Remote deployment, authentication, PostgreSQL, Docker, authorized vendor acquisition, operator mutation controls, paper trading, and live execution remain outside `v0.12.0` and blocked. Visual verification was completed via isolated headless Chrome `159.0.8154.113` screenshots (`DevToolsActivePort` was unavailable on the user's running Chrome).
 
 ---
 

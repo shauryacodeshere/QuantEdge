@@ -37,7 +37,7 @@ from quantedge.market_data import (
     empty_candles_df,
     partition_candles,
 )
-from quantedge.storage.catalog import WarehouseCatalog
+from quantedge.storage.catalog import WarehouseCatalog, WarehouseCatalogReader
 from quantedge.storage.contracts import (
     BronzeArchiveRequest,
     BronzeArchiveResult,
@@ -80,6 +80,7 @@ from quantedge.storage.exceptions import (
     WarehouseConflictError,
     WarehouseCorruptionError,
     WarehouseQueryError,
+    WarehouseQueryLimitError,
 )
 
 _LOGICAL_CANDLE_KEYS = (
@@ -396,8 +397,360 @@ class DefaultGoldStore(GoldStore):
         )
 
 
-class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore):
+class WarehouseReader:
+    """Catalog-backed reads with a bounded local inspection profile."""
+
+    def __init__(self, config: WarehouseConfig) -> None:
+        self._config = config
+        self._catalog = WarehouseCatalogReader(config)
+
+    _manifest_limit: int | None = 64
+
+    def _query_connection(self) -> duckdb.DuckDBPyConnection:
+        if self._manifest_limit is None:
+            return duckdb.connect()
+        return duckdb.connect(
+            config={
+                "memory_limit": "256MB",
+                "threads": "1",
+                "max_temp_directory_size": "0B",
+                "autoload_known_extensions": "false",
+                "autoinstall_known_extensions": "false",
+            }
+        )
+
+    @property
+    def config(self) -> WarehouseConfig:
+        """Return immutable `WarehouseConfig`."""
+        return self._config
+
+    @property
+    def catalog(self) -> WarehouseCatalogReader:
+        """Return backing transactional SQLite `WarehouseCatalog`."""
+        return self._catalog
+
+    def verify_sealed_manifests(
+        self, *, dataset_id: str, dataset_version: str
+    ) -> tuple[FileManifest, ...]:
+        """Read and checksum the complete committed manifest set without resealing."""
+        snap = self._catalog.get_dataset_snapshot(dataset_id, dataset_version)
+        if (
+            snap is None
+            or snap.lifecycle_state != DatasetLifecycleState.SEALED
+            or snap.health_state != DatasetHealthState.HEALTHY
+        ):
+            raise WarehouseQueryError("Expected a SEALED and HEALTHY dataset snapshot.")
+        if self._catalog.list_staging_batches(
+            dataset_id=dataset_id, dataset_version=dataset_version
+        ) or self._catalog.list_manifests(
+            dataset_id=dataset_id,
+            dataset_version=dataset_version,
+            publication_states=(PublicationState.STAGING,),
+        ):
+            raise WarehouseQueryError("The sealed snapshot has unresolved STAGING writes.")
+        if self._manifest_limit is not None and snap.manifest_count > self._manifest_limit:
+            raise WarehouseQueryLimitError("Snapshot verification exceeds the inspection budget.")
+        manifests = self._catalog.list_manifests(
+            dataset_id=dataset_id,
+            dataset_version=dataset_version,
+            publication_states=(PublicationState.COMMITTED,),
+            limit=-1 if self._manifest_limit is None else self._manifest_limit + 1,
+        )
+        if (
+            not manifests
+            or snap.manifest_count != len(manifests)
+            or snap.snapshot_digest != _compute_snapshot_digest(manifests)
+        ):
+            raise WarehouseCorruptionError("Sealed snapshot manifest identity drift.")
+        self._verify_query_target_files(manifests, integrity_mode=IntegrityCheckMode.CHECKSUM)
+        return tuple(sorted(manifests, key=lambda row: row.relative_path))
+
+    def _verify_query_target_files(
+        self, manifests: Sequence[FileManifest], *, integrity_mode: IntegrityCheckMode
+    ) -> list[str]:
+        root = self._config.warehouse_root.resolve()
+        if self._manifest_limit is not None and (
+            len(manifests) > self._manifest_limit
+            or sum(manifest.file_size_bytes for manifest in manifests) > 256_000_000
+        ):
+            raise WarehouseQueryLimitError("Selected manifests exceed the inspection budget.")
+        paths: list[str] = []
+        for m in manifests:
+            parts = m.relative_path.split("/")
+            target = resolve_safe_path(root, *parts)
+            if self._manifest_limit is not None and (
+                m.layer not in (WarehouseLayer.SILVER, WarehouseLayer.GOLD)
+                or len(parts) != 8
+                or parts[:5]
+                != [
+                    m.layer.value,
+                    f"dataset={m.dataset_id}",
+                    f"version={m.dataset_version}",
+                    f"tf={m.timeframe.value}",
+                    f"adj={m.adjustment_status.value}",
+                ]
+                or parts[-1] != f"{m.file_id}.parquet"
+                or target != root.joinpath(*parts)
+                or any(character in str(target) for character in "*?[]")
+            ):
+                raise WarehouseCorruptionError("Invalid catalog Parquet path.")
+            if not target.is_file():
+                raise WarehouseCorruptionError(
+                    f"Committed file missing on disk: {m.relative_path!r} (file_id={m.file_id})."
+                )
+            stat = target.stat()
+            if self._manifest_limit is not None and stat.st_nlink != 1:
+                raise WarehouseCorruptionError("Invalid catalog Parquet file identity.")
+            actual_size = stat.st_size
+            if actual_size != m.file_size_bytes:
+                raise WarehouseCorruptionError(
+                    f"Committed file size mismatch for {m.relative_path!r}: "
+                    f"expected {m.file_size_bytes}, got {actual_size}."
+                )
+            if (
+                integrity_mode == IntegrityCheckMode.CHECKSUM
+                and _sha256_file(target) != m.sha256_checksum
+            ):
+                raise WarehouseCorruptionError(
+                    f"SHA-256 checksum mismatch for {m.relative_path!r} (file_id={m.file_id})."
+                )
+            paths.append(str(target))
+        return paths
+
+    def _resolve_query_context(
+        self, query: CandleQuery
+    ) -> tuple[
+        list[FileManifest],
+        list[str],
+        AdjustmentStatus,
+        str,
+        DatasetLifecycleState,
+        str | None,
+    ]:
+        if self._manifest_limit is not None and (
+            query.limit is None
+            or query.limit > 2_001
+            or query.offset > 10_000
+            or query.instrument_ids is None
+            or len(query.instrument_ids) != 1
+            or not query.require_sealed
+            or query.start_time_utc is None
+            or query.end_time_utc is None
+            or (query.end_time_utc - query.start_time_utc).days > 366
+            or query.integrity_mode != IntegrityCheckMode.CHECKSUM
+        ):
+            raise WarehouseQueryLimitError("The inspection reader requires a bounded sealed query.")
+        snap = self._catalog.get_dataset_snapshot(query.dataset_id, query.dataset_version)
+        if snap is None:
+            if query.require_sealed:
+                raise WarehouseQueryError(
+                    f"Dataset {query.dataset_id!r} version {query.dataset_version!r} not found "
+                    "(require_sealed=True)."
+                )
+            adj = query.adjustment_status or AdjustmentStatus.UNVERIFIED
+            src = query.source or "unspecified"
+            return [], [], adj, src, DatasetLifecycleState.BUILDING, None
+
+        if snap.health_state == DatasetHealthState.CORRUPTED:
+            raise WarehouseCorruptionError(
+                f"Dataset {query.dataset_id!r} version {query.dataset_version!r} is flagged "
+                "CORRUPTED; resolve integrity anomalies before querying."
+            )
+        if query.require_sealed and snap.lifecycle_state != DatasetLifecycleState.SEALED:
+            raise WarehouseQueryError(
+                f"Dataset {query.dataset_id!r} version {query.dataset_version!r} is "
+                f"{snap.lifecycle_state.value}; sealed snapshot required."
+            )
+        if self._catalog.list_staging_batches(
+            dataset_id=query.dataset_id, dataset_version=query.dataset_version
+        ):
+            raise WarehouseCorruptionError(
+                f"Unrecovered STAGING batch detected for {query.dataset_id!r} "
+                f"version {query.dataset_version!r}; run recover_interrupted_writes() first."
+            )
+
+        manifests = self._catalog.list_committed_for_query(
+            dataset_id=query.dataset_id,
+            dataset_version=query.dataset_version,
+            timeframe=query.timeframe,
+            adjustment_status=query.adjustment_status,
+            source=query.source,
+            instrument_ids=query.instrument_ids,
+            start_time_utc=query.start_time_utc,
+            end_time_utc=query.end_time_utc,
+            time_bound_column=query.time_bound_column,
+            limit=-1 if self._manifest_limit is None else self._manifest_limit + 1,
+        )
+        if not manifests:
+            return (
+                [],
+                [],
+                query.adjustment_status or snap.adjustment_status,
+                query.source or snap.source,
+                snap.lifecycle_state,
+                snap.snapshot_digest,
+            )
+
+        distinct_adj = {m.adjustment_status for m in manifests}
+        if len(distinct_adj) > 1:
+            joined_adj = sorted(a.value for a in distinct_adj)
+            raise WarehouseQueryError(
+                f"Ambiguous query spans multiple adjustment statuses ({joined_adj}); "
+                "specify CandleQuery.adjustment_status explicitly."
+            )
+        distinct_src = {m.source for m in manifests}
+        if len(distinct_src) > 1:
+            raise WarehouseQueryError(
+                f"Ambiguous query spans multiple sources ({sorted(distinct_src)}); "
+                "specify CandleQuery.source explicitly."
+            )
+
+        file_paths = self._verify_query_target_files(manifests, integrity_mode=query.integrity_mode)
+        return (
+            manifests,
+            file_paths,
+            next(iter(distinct_adj)),
+            next(iter(distinct_src)),
+            snap.lifecycle_state,
+            snap.snapshot_digest,
+        )
+
+    def _build_duckdb_query_sql(
+        self, query: CandleQuery, file_paths: list[str]
+    ) -> tuple[str, list[Any]]:
+        inst_list = list(query.instrument_ids) if query.instrument_ids is not None else None
+        use_open = query.time_bound_column == "bar_open_time"
+        sql = (
+            "SELECT instrument_id, timeframe, bar_open_time, bar_close_time, event_time, "
+            "availability_time, availability_source, ingestion_time, timestamp_provenance, "
+            "open, high, low, close, volume, source, adjustment_status, is_complete, "
+            "schema_version, quality_flags "
+            "FROM read_parquet(?) "
+            "WHERE (? IS NULL OR list_contains(CAST(? AS VARCHAR[]), instrument_id)) "
+            "AND (? IS NULL OR (CASE WHEN ? THEN bar_open_time ELSE bar_close_time END >= ?)) "
+            "AND (? IS NULL OR (CASE WHEN ? THEN bar_open_time ELSE bar_close_time END <= ?)) "
+            "ORDER BY instrument_id, bar_open_time "
+            "LIMIT COALESCE(?, 9223372036854775807) OFFSET ?"
+        )
+        params: list[Any] = [
+            file_paths,
+            inst_list,
+            inst_list,
+            query.start_time_utc,
+            use_open,
+            query.start_time_utc,
+            query.end_time_utc,
+            use_open,
+            query.end_time_utc,
+            query.limit,
+            query.offset,
+        ]
+        return sql, params
+
+    def query_candles(self, query: CandleQuery) -> CandleQueryResult:
+        """Query committed Parquet candles via catalog pruning and integrity verification."""
+        (
+            manifests,
+            file_paths,
+            resolved_adj,
+            resolved_src,
+            lifecycle,
+            snap_digest,
+        ) = self._resolve_query_context(query)
+        now_utc = datetime.now(UTC)
+        if not file_paths:
+            empty_df = empty_candles_df()
+            return CandleQueryResult(
+                candles=empty_df,
+                metadata=QueryResultMetadata(
+                    dataset_id=query.dataset_id,
+                    dataset_version=query.dataset_version,
+                    lifecycle_state=lifecycle,
+                    snapshot_digest=snap_digest,
+                    integrity_mode=query.integrity_mode,
+                    timeframe=query.timeframe,
+                    adjustment_status=resolved_adj,
+                    source=resolved_src,
+                    files_scanned=0,
+                    row_count=0,
+                    executed_at_utc=now_utc,
+                ),
+            )
+
+        sql, params = self._build_duckdb_query_sql(query, file_paths)
+        conn = self._query_connection()
+        try:
+            df = conn.execute(sql, params).pl().cast(CANDLE_POLARS_SCHEMA)
+        except duckdb.Error as exc:
+            raise WarehouseCorruptionError(
+                f"Corrupted Parquet file encountered during DuckDB query: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+        min_open = df["bar_open_time"].min() if df.height > 0 else None
+        max_close = df["bar_close_time"].max() if df.height > 0 else None
+        return CandleQueryResult(
+            candles=df,
+            metadata=QueryResultMetadata(
+                dataset_id=query.dataset_id,
+                dataset_version=query.dataset_version,
+                lifecycle_state=lifecycle,
+                snapshot_digest=snap_digest,
+                integrity_mode=query.integrity_mode,
+                timeframe=query.timeframe,
+                adjustment_status=resolved_adj,
+                source=resolved_src,
+                files_scanned=len(manifests),
+                row_count=df.height,
+                min_bar_open_utc=min_open if isinstance(min_open, datetime) else None,
+                max_bar_close_utc=max_close if isinstance(max_close, datetime) else None,
+                executed_at_utc=now_utc,
+            ),
+        )
+
+    def iter_candle_batches(
+        self, query: CandleQuery, *, batch_size: int = 50_000
+    ) -> Iterator[pl.DataFrame]:
+        """Stream committed Parquet query results in bounded Arrow->Polars batches."""
+        if batch_size < 1:
+            raise WarehouseQueryError("batch_size must be >= 1.")
+        _, file_paths, _, _, _, _ = self._resolve_query_context(query)
+        if not file_paths:
+            return
+        sql, params = self._build_duckdb_query_sql(query, file_paths)
+        conn = self._query_connection()
+        try:
+            reader = conn.execute(sql, params).to_arrow_reader(batch_size=batch_size)
+            for batch in reader:
+                frame = pl.from_arrow(pa.Table.from_batches([batch]))
+                if isinstance(frame, pl.DataFrame) and frame.height > 0:
+                    yield frame.cast(CANDLE_POLARS_SCHEMA)
+        except duckdb.Error as exc:
+            raise WarehouseCorruptionError(
+                f"Corrupted Parquet file encountered during DuckDB stream: {exc}"
+            ) from exc
+        finally:
+            conn.close()
+
+
+class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore, WarehouseReader):
     """Provider-independent Parquet + DuckDB + SQLite historical market data warehouse."""
+
+    _manifest_limit = None
+    _catalog: WarehouseCatalog
+
+    @property
+    def catalog(self) -> WarehouseCatalog:
+        return self._catalog
+
+    def verify_sealed_manifests(
+        self, *, dataset_id: str, dataset_version: str
+    ) -> tuple[FileManifest, ...]:
+        with self._catalog.writer_lock():
+            return super().verify_sealed_manifests(
+                dataset_id=dataset_id, dataset_version=dataset_version
+            )
 
     def __init__(self, config: WarehouseConfig) -> None:
         self._catalog = WarehouseCatalog(config)
@@ -406,16 +759,6 @@ class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore):
         self._config = config
         for layer in WarehouseLayer:
             resolve_safe_path(config.warehouse_root, layer.value).mkdir(parents=True, exist_ok=True)
-
-    @property
-    def config(self) -> WarehouseConfig:
-        """Return immutable `WarehouseConfig`."""
-        return self._config
-
-    @property
-    def catalog(self) -> WarehouseCatalog:
-        """Return backing transactional SQLite `WarehouseCatalog`."""
-        return self._catalog
 
     def _quarantine_dirty_batch(
         self,
@@ -942,40 +1285,6 @@ class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore):
             quarantined_rows_written=flagged_df.height if quarantine_record else 0,
         )
 
-    def verify_sealed_manifests(
-        self, *, dataset_id: str, dataset_version: str
-    ) -> tuple[FileManifest, ...]:
-        """Read and checksum the complete committed manifest set without resealing."""
-        with self._catalog.writer_lock():
-            snap = self._catalog.get_dataset_snapshot(dataset_id, dataset_version)
-            if (
-                snap is None
-                or snap.lifecycle_state != DatasetLifecycleState.SEALED
-                or snap.health_state != DatasetHealthState.HEALTHY
-            ):
-                raise WarehouseQueryError("Expected a SEALED and HEALTHY dataset snapshot.")
-            if self._catalog.list_staging_batches(
-                dataset_id=dataset_id, dataset_version=dataset_version
-            ) or self._catalog.list_manifests(
-                dataset_id=dataset_id,
-                dataset_version=dataset_version,
-                publication_states=(PublicationState.STAGING,),
-            ):
-                raise WarehouseQueryError("The sealed snapshot has unresolved STAGING writes.")
-            manifests = self._catalog.list_manifests(
-                dataset_id=dataset_id,
-                dataset_version=dataset_version,
-                publication_states=(PublicationState.COMMITTED,),
-            )
-            if (
-                not manifests
-                or snap.manifest_count != len(manifests)
-                or snap.snapshot_digest != _compute_snapshot_digest(manifests)
-            ):
-                raise WarehouseCorruptionError("Sealed snapshot manifest identity drift.")
-            self._verify_query_target_files(manifests, integrity_mode=IntegrityCheckMode.CHECKSUM)
-            return tuple(sorted(manifests, key=lambda row: row.relative_path))
-
     def seal_dataset(self, *, dataset_id: str, dataset_version: str) -> DatasetSnapshot:
         """Verify integrity of all committed manifests and freeze dataset as `SEALED`."""
         safe_id = validate_safe_token(dataset_id, field_name="dataset_id")
@@ -1112,234 +1421,6 @@ class HistoricalWarehouse(DefaultBronzeStore, DefaultGoldStore):
             max_bar_close_utc=max_close,
             quarantine_record=quar,
         )
-
-    def _verify_query_target_files(
-        self, manifests: Sequence[FileManifest], *, integrity_mode: IntegrityCheckMode
-    ) -> list[str]:
-        root = self._config.warehouse_root.resolve()
-        paths: list[str] = []
-        for m in manifests:
-            target = resolve_safe_path(root, *m.relative_path.split("/"))
-            if not target.is_file():
-                raise WarehouseCorruptionError(
-                    f"Committed file missing on disk: {m.relative_path!r} (file_id={m.file_id})."
-                )
-            actual_size = target.stat().st_size
-            if actual_size != m.file_size_bytes:
-                raise WarehouseCorruptionError(
-                    f"Committed file size mismatch for {m.relative_path!r}: "
-                    f"expected {m.file_size_bytes}, got {actual_size}."
-                )
-            if (
-                integrity_mode == IntegrityCheckMode.CHECKSUM
-                and _sha256_file(target) != m.sha256_checksum
-            ):
-                raise WarehouseCorruptionError(
-                    f"SHA-256 checksum mismatch for {m.relative_path!r} (file_id={m.file_id})."
-                )
-            paths.append(str(target))
-        return paths
-
-    def _resolve_query_context(
-        self, query: CandleQuery
-    ) -> tuple[
-        list[FileManifest],
-        list[str],
-        AdjustmentStatus,
-        str,
-        DatasetLifecycleState,
-        str | None,
-    ]:
-        snap = self._catalog.get_dataset_snapshot(query.dataset_id, query.dataset_version)
-        if snap is None:
-            if query.require_sealed:
-                raise WarehouseQueryError(
-                    f"Dataset {query.dataset_id!r} version {query.dataset_version!r} not found "
-                    "(require_sealed=True)."
-                )
-            adj = query.adjustment_status or AdjustmentStatus.UNVERIFIED
-            src = query.source or "unspecified"
-            return [], [], adj, src, DatasetLifecycleState.BUILDING, None
-
-        if snap.health_state == DatasetHealthState.CORRUPTED:
-            raise WarehouseCorruptionError(
-                f"Dataset {query.dataset_id!r} version {query.dataset_version!r} is flagged "
-                "CORRUPTED; resolve integrity anomalies before querying."
-            )
-        if query.require_sealed and snap.lifecycle_state != DatasetLifecycleState.SEALED:
-            raise WarehouseQueryError(
-                f"Dataset {query.dataset_id!r} version {query.dataset_version!r} is "
-                f"{snap.lifecycle_state.value}; sealed snapshot required."
-            )
-        if self._catalog.list_staging_batches(
-            dataset_id=query.dataset_id, dataset_version=query.dataset_version
-        ):
-            raise WarehouseCorruptionError(
-                f"Unrecovered STAGING batch detected for {query.dataset_id!r} "
-                f"version {query.dataset_version!r}; run recover_interrupted_writes() first."
-            )
-
-        manifests = self._catalog.list_committed_for_query(
-            dataset_id=query.dataset_id,
-            dataset_version=query.dataset_version,
-            timeframe=query.timeframe,
-            adjustment_status=query.adjustment_status,
-            source=query.source,
-            instrument_ids=query.instrument_ids,
-            start_time_utc=query.start_time_utc,
-            end_time_utc=query.end_time_utc,
-            time_bound_column=query.time_bound_column,
-        )
-        if not manifests:
-            return (
-                [],
-                [],
-                query.adjustment_status or snap.adjustment_status,
-                query.source or snap.source,
-                snap.lifecycle_state,
-                snap.snapshot_digest,
-            )
-
-        distinct_adj = {m.adjustment_status for m in manifests}
-        if len(distinct_adj) > 1:
-            joined_adj = sorted(a.value for a in distinct_adj)
-            raise WarehouseQueryError(
-                f"Ambiguous query spans multiple adjustment statuses ({joined_adj}); "
-                "specify CandleQuery.adjustment_status explicitly."
-            )
-        distinct_src = {m.source for m in manifests}
-        if len(distinct_src) > 1:
-            raise WarehouseQueryError(
-                f"Ambiguous query spans multiple sources ({sorted(distinct_src)}); "
-                "specify CandleQuery.source explicitly."
-            )
-
-        file_paths = self._verify_query_target_files(manifests, integrity_mode=query.integrity_mode)
-        return (
-            manifests,
-            file_paths,
-            next(iter(distinct_adj)),
-            next(iter(distinct_src)),
-            snap.lifecycle_state,
-            snap.snapshot_digest,
-        )
-
-    def _build_duckdb_query_sql(
-        self, query: CandleQuery, file_paths: list[str]
-    ) -> tuple[str, list[Any]]:
-        inst_list = list(query.instrument_ids) if query.instrument_ids is not None else None
-        use_open = query.time_bound_column == "bar_open_time"
-        sql = (
-            "SELECT instrument_id, timeframe, bar_open_time, bar_close_time, event_time, "
-            "availability_time, availability_source, ingestion_time, timestamp_provenance, "
-            "open, high, low, close, volume, source, adjustment_status, is_complete, "
-            "schema_version, quality_flags "
-            "FROM read_parquet(?) "
-            "WHERE (? IS NULL OR list_contains(CAST(? AS VARCHAR[]), instrument_id)) "
-            "AND (? IS NULL OR (CASE WHEN ? THEN bar_open_time ELSE bar_close_time END >= ?)) "
-            "AND (? IS NULL OR (CASE WHEN ? THEN bar_open_time ELSE bar_close_time END <= ?)) "
-            "ORDER BY instrument_id, bar_open_time "
-            "LIMIT COALESCE(?, 9223372036854775807)"
-        )
-        params: list[Any] = [
-            file_paths,
-            inst_list,
-            inst_list,
-            query.start_time_utc,
-            use_open,
-            query.start_time_utc,
-            query.end_time_utc,
-            use_open,
-            query.end_time_utc,
-            query.limit,
-        ]
-        return sql, params
-
-    def query_candles(self, query: CandleQuery) -> CandleQueryResult:
-        """Query committed Parquet candles via catalog pruning and integrity verification."""
-        (
-            manifests,
-            file_paths,
-            resolved_adj,
-            resolved_src,
-            lifecycle,
-            snap_digest,
-        ) = self._resolve_query_context(query)
-        now_utc = datetime.now(UTC)
-        if not file_paths:
-            empty_df = empty_candles_df()
-            return CandleQueryResult(
-                candles=empty_df,
-                metadata=QueryResultMetadata(
-                    dataset_id=query.dataset_id,
-                    dataset_version=query.dataset_version,
-                    lifecycle_state=lifecycle,
-                    snapshot_digest=snap_digest,
-                    integrity_mode=query.integrity_mode,
-                    timeframe=query.timeframe,
-                    adjustment_status=resolved_adj,
-                    source=resolved_src,
-                    files_scanned=0,
-                    row_count=0,
-                    executed_at_utc=now_utc,
-                ),
-            )
-
-        sql, params = self._build_duckdb_query_sql(query, file_paths)
-        conn = duckdb.connect()
-        try:
-            df = conn.execute(sql, params).pl().cast(CANDLE_POLARS_SCHEMA)
-        except duckdb.Error as exc:
-            raise WarehouseCorruptionError(
-                f"Corrupted Parquet file encountered during DuckDB query: {exc}"
-            ) from exc
-        finally:
-            conn.close()
-
-        min_open = df["bar_open_time"].min() if df.height > 0 else None
-        max_close = df["bar_close_time"].max() if df.height > 0 else None
-        return CandleQueryResult(
-            candles=df,
-            metadata=QueryResultMetadata(
-                dataset_id=query.dataset_id,
-                dataset_version=query.dataset_version,
-                lifecycle_state=lifecycle,
-                snapshot_digest=snap_digest,
-                integrity_mode=query.integrity_mode,
-                timeframe=query.timeframe,
-                adjustment_status=resolved_adj,
-                source=resolved_src,
-                files_scanned=len(manifests),
-                row_count=df.height,
-                min_bar_open_utc=min_open if isinstance(min_open, datetime) else None,
-                max_bar_close_utc=max_close if isinstance(max_close, datetime) else None,
-                executed_at_utc=now_utc,
-            ),
-        )
-
-    def iter_candle_batches(
-        self, query: CandleQuery, *, batch_size: int = 50_000
-    ) -> Iterator[pl.DataFrame]:
-        """Stream committed Parquet query results in bounded Arrow->Polars batches."""
-        if batch_size < 1:
-            raise WarehouseQueryError("batch_size must be >= 1.")
-        _, file_paths, _, _, _, _ = self._resolve_query_context(query)
-        if not file_paths:
-            return
-        sql, params = self._build_duckdb_query_sql(query, file_paths)
-        conn = duckdb.connect()
-        try:
-            reader = conn.execute(sql, params).to_arrow_reader(batch_size=batch_size)
-            for batch in reader:
-                frame = pl.from_arrow(pa.Table.from_batches([batch]))
-                if isinstance(frame, pl.DataFrame) and frame.height > 0:
-                    yield frame.cast(CANDLE_POLARS_SCHEMA)
-        except duckdb.Error as exc:
-            raise WarehouseCorruptionError(
-                f"Corrupted Parquet file encountered during DuckDB stream: {exc}"
-            ) from exc
-        finally:
-            conn.close()
 
     def _audit_integrity(self, *, persist_health_flags: bool) -> IntegrityReport:
         root = self._config.warehouse_root.resolve()

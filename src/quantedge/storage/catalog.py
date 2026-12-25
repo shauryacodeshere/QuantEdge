@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from quantedge.core.readonly_sqlite import read_sqlite
 from quantedge.market_data import AdjustmentStatus, Timeframe
 from quantedge.storage.contracts import (
     SUPPORTED_CATALOG_SCHEMA_VERSIONS,
@@ -342,7 +343,257 @@ def _row_to_dataset_snapshot(row: sqlite3.Row) -> DatasetSnapshot:
     )
 
 
-class WarehouseCatalog:
+class WarehouseCatalogReader:
+    """Read existing catalog records without acquiring a writer lock."""
+
+    def __init__(self, config: WarehouseConfig) -> None:
+        self._config = config
+        self._db_path = config.catalog_path
+
+    def _ensure_initialized(self) -> None:
+        """Readers validate the existing schema on connection."""
+
+    @contextmanager
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        with read_sqlite(
+            self._db_path,
+            version_query="SELECT schema_version FROM catalog_schema_meta "
+            "ORDER BY applied_at_utc DESC LIMIT 1",
+            versions={self._config.catalog_schema_version},
+        ) as conn:
+            yield conn
+
+    @property
+    def db_path(self) -> Path:
+        """Return SQLite catalog path."""
+        return self._db_path
+
+    def schema_version(self) -> str:
+        """Return active catalog schema version stored in SQLite."""
+        self._ensure_initialized()
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT schema_version FROM catalog_schema_meta "
+                "ORDER BY applied_at_utc DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                raise CatalogError("Catalog metadata table is missing schema_version.")
+            return str(row["schema_version"])
+
+    def get_dataset_snapshot(self, dataset_id: str, dataset_version: str) -> DatasetSnapshot | None:
+        """Return `DatasetSnapshot` metadata for `(dataset_id, dataset_version)` or `None`."""
+        self._ensure_initialized()
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM datasets WHERE dataset_id = ? AND dataset_version = ?",
+                (dataset_id, dataset_version),
+            ).fetchone()
+            return _row_to_dataset_snapshot(row) if row is not None else None
+
+    def list_dataset_snapshots(self, *, limit: int = -1, offset: int = 0) -> list[DatasetSnapshot]:
+        """List all registered dataset versions."""
+        self._ensure_initialized()
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM datasets ORDER BY dataset_id, created_at_utc, dataset_version "
+                "LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+            return [_row_to_dataset_snapshot(row) for row in rows]
+
+    def get_dataset_governance(
+        self, dataset_id: str, dataset_version: str
+    ) -> GovernanceStatus | None:
+        """Load persisted `GovernanceStatus` for `(dataset_id, dataset_version)` if present."""
+        self._ensure_initialized()
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT governance_json FROM datasets WHERE dataset_id = ? AND dataset_version = ?",
+                (dataset_id, dataset_version),
+            ).fetchone()
+        if row is None:
+            return None
+        return GovernanceStatus.model_validate_json(str(row["governance_json"]))
+
+    def list_staging_batches(
+        self,
+        *,
+        dataset_id: str | None = None,
+        dataset_version: str | None = None,
+    ) -> list[PublicationBatchRecord]:
+        """Return unfinished `STAGING` batches (optionally filtered by dataset/version)."""
+        self._ensure_initialized()
+        sql = (
+            "SELECT * FROM publication_batches "
+            "WHERE status = 'STAGING' "
+            "AND (? IS NULL OR dataset_id = ?) "
+            "AND (? IS NULL OR dataset_version = ?) "
+            "ORDER BY created_at_utc, batch_id"
+        )
+        params: list[Any] = [dataset_id, dataset_id, dataset_version, dataset_version]
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [_row_to_batch(row) for row in rows]
+
+    def list_manifests(
+        self,
+        *,
+        dataset_id: str | None = None,
+        dataset_version: str | None = None,
+        publication_states: Sequence[PublicationState] | None = None,
+        partition_key: str | None = None,
+        batch_id: str | None = None,
+        limit: int = -1,
+        offset: int = 0,
+    ) -> list[FileManifest]:
+        """List file manifests matching optional exact metadata filters."""
+        self._ensure_initialized()
+        states_json = (
+            json.dumps([state.value for state in publication_states])
+            if publication_states
+            else None
+        )
+        sql = (
+            "SELECT * FROM file_manifests "
+            "WHERE (? IS NULL OR dataset_id = ?) "
+            "AND (? IS NULL OR dataset_version = ?) "
+            "AND (? IS NULL OR partition_key = ?) "
+            "AND (? IS NULL OR batch_id = ?) "
+            "AND (? IS NULL OR publication_state IN (SELECT value FROM json_each(?))) "
+            "ORDER BY created_at_utc, relative_path LIMIT ? OFFSET ?"
+        )
+        params: list[Any] = [
+            dataset_id,
+            dataset_id,
+            dataset_version,
+            dataset_version,
+            partition_key,
+            partition_key,
+            batch_id,
+            batch_id,
+            states_json,
+            states_json,
+            limit,
+            offset,
+        ]
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [_row_to_manifest(row) for row in rows]
+
+    def list_committed_for_query(
+        self,
+        *,
+        dataset_id: str,
+        dataset_version: str,
+        timeframe: Timeframe,
+        adjustment_status: AdjustmentStatus | None = None,
+        source: str | None = None,
+        instrument_ids: Sequence[str] | None = None,
+        start_time_utc: datetime | None = None,
+        end_time_utc: datetime | None = None,
+        time_bound_column: str = "bar_close_time",
+        limit: int = -1,
+    ) -> list[FileManifest]:
+        """Select committed Parquet manifests pruned by dataset, timeframe, range, and symbols."""
+        self._ensure_initialized()
+        adj_val = adjustment_status.value if adjustment_status is not None else None
+        inst_json = json.dumps(list(instrument_ids)) if instrument_ids is not None else None
+        start_iso = start_time_utc.astimezone(UTC).isoformat() if start_time_utc else None
+        end_iso = end_time_utc.astimezone(UTC).isoformat() if end_time_utc else None
+        use_open = 1 if time_bound_column == "bar_open_time" else 0
+
+        sql = (
+            "SELECT DISTINCT fm.* FROM file_manifests fm "
+            "LEFT JOIN file_instruments fi ON fi.file_id = fm.file_id "
+            "WHERE fm.dataset_id = ? "
+            "AND fm.dataset_version = ? "
+            "AND fm.publication_state = 'COMMITTED' "
+            "AND fm.timeframe = ? "
+            "AND (? IS NULL OR fm.adjustment_status = ?) "
+            "AND (? IS NULL OR fm.source = ?) "
+            "AND (? IS NULL OR ("
+            "  CASE WHEN ? = 1 THEN fm.max_bar_open_utc ELSE fm.max_bar_close_utc END >= ?"
+            ")) "
+            "AND (? IS NULL OR ("
+            "  CASE WHEN ? = 1 THEN fm.min_bar_open_utc ELSE fm.min_bar_close_utc END <= ?"
+            ")) "
+            "AND (? IS NULL OR fi.instrument_id IN (SELECT value FROM json_each(?))) "
+            "ORDER BY fm.min_bar_open_utc, fm.relative_path LIMIT ?"
+        )
+        params: list[Any] = [
+            dataset_id,
+            dataset_version,
+            timeframe.value,
+            adj_val,
+            adj_val,
+            source,
+            source,
+            start_iso,
+            use_open,
+            start_iso,
+            end_iso,
+            use_open,
+            end_iso,
+            inst_json,
+            inst_json,
+            limit,
+        ]
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [_row_to_manifest(row) for row in rows]
+
+    def list_quarantine_events(
+        self,
+        *,
+        dataset_id: str | None = None,
+        dataset_version: str | None = None,
+        limit: int = -1,
+        offset: int = 0,
+    ) -> list[QuarantineRecord]:
+        """List recorded quarantine events."""
+        self._ensure_initialized()
+        sql = (
+            "SELECT * FROM quarantine_events "
+            "WHERE (? IS NULL OR dataset_id = ?) "
+            "AND (? IS NULL OR dataset_version = ?) "
+            "ORDER BY created_at_utc, quarantine_id LIMIT ? OFFSET ?"
+        )
+        params: list[Any] = [
+            dataset_id,
+            dataset_id,
+            dataset_version,
+            dataset_version,
+            limit,
+            offset,
+        ]
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [
+                QuarantineRecord(
+                    quarantine_id=str(r["quarantine_id"]),
+                    dataset_id=str(r["dataset_id"]),
+                    dataset_version=str(r["dataset_version"]),
+                    source=str(r["source"]),
+                    timeframe=str(r["timeframe"]) if r["timeframe"] is not None else None,
+                    relative_path=str(r["relative_path"]),
+                    row_count=int(r["row_count"]),
+                    rejected_rows=int(r["rejected_rows"]),
+                    quarantined_rows=int(r["quarantined_rows"]),
+                    issue_counts=json.loads(str(r["issue_counts_json"])),
+                    sha256_checksum=str(r["sha256_checksum"]),
+                    write_idempotency_key=(
+                        str(r["write_idempotency_key"])
+                        if "write_idempotency_key" in set(r.keys())
+                        and r["write_idempotency_key"] is not None
+                        else None
+                    ),
+                    created_at_utc=datetime.fromisoformat(str(r["created_at_utc"])),
+                )
+                for r in rows
+            ]
+
+
+class WarehouseCatalog(WarehouseCatalogReader):
     """SQLite transactional catalog enforcing single-writer safety and schema versioning."""
 
     def __init__(self, config: WarehouseConfig) -> None:
@@ -350,11 +601,6 @@ class WarehouseCatalog:
         self._db_path = config.catalog_path
         self._lock_path = self._db_path.with_name(f"{self._db_path.name}.catalog.lock")
         self._initialized = False
-
-    @property
-    def db_path(self) -> Path:
-        """Return SQLite catalog path."""
-        return self._db_path
 
     def _connect(self) -> sqlite3.Connection:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -481,37 +727,6 @@ class WarehouseCatalog:
     def _ensure_initialized(self) -> None:
         if not self._initialized:
             self.initialize()
-
-    def schema_version(self) -> str:
-        """Return active catalog schema version stored in SQLite."""
-        self._ensure_initialized()
-        with self._read_conn() as conn:
-            row = conn.execute(
-                "SELECT schema_version FROM catalog_schema_meta "
-                "ORDER BY applied_at_utc DESC LIMIT 1"
-            ).fetchone()
-            if row is None:
-                raise CatalogError("Catalog metadata table is missing schema_version.")
-            return str(row["schema_version"])
-
-    def get_dataset_snapshot(self, dataset_id: str, dataset_version: str) -> DatasetSnapshot | None:
-        """Return `DatasetSnapshot` metadata for `(dataset_id, dataset_version)` or `None`."""
-        self._ensure_initialized()
-        with self._read_conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM datasets WHERE dataset_id = ? AND dataset_version = ?",
-                (dataset_id, dataset_version),
-            ).fetchone()
-            return _row_to_dataset_snapshot(row) if row is not None else None
-
-    def list_dataset_snapshots(self) -> list[DatasetSnapshot]:
-        """List all registered dataset versions."""
-        self._ensure_initialized()
-        with self._read_conn() as conn:
-            rows = conn.execute(
-                "SELECT * FROM datasets ORDER BY dataset_id, created_at_utc, dataset_version"
-            ).fetchall()
-            return [_row_to_dataset_snapshot(row) for row in rows]
 
     def ensure_dataset_registered(
         self,
@@ -677,20 +892,6 @@ class WarehouseCatalog:
             if row is None:
                 raise CatalogError("Sealed dataset missing after update.")
             return _row_to_dataset_snapshot(row)
-
-    def get_dataset_governance(
-        self, dataset_id: str, dataset_version: str
-    ) -> GovernanceStatus | None:
-        """Load persisted `GovernanceStatus` for `(dataset_id, dataset_version)` if present."""
-        self._ensure_initialized()
-        with self._read_conn() as conn:
-            row = conn.execute(
-                "SELECT governance_json FROM datasets WHERE dataset_id = ? AND dataset_version = ?",
-                (dataset_id, dataset_version),
-            ).fetchone()
-        if row is None:
-            return None
-        return GovernanceStatus.model_validate_json(str(row["governance_json"]))
 
     def find_committed_batch_by_idempotency_key(
         self,
@@ -906,127 +1107,6 @@ class WarehouseCatalog:
             if cursor.rowcount != 1:
                 raise CatalogError(f"Manifest {file_id!r} not found for state update.")
 
-    def list_staging_batches(
-        self,
-        *,
-        dataset_id: str | None = None,
-        dataset_version: str | None = None,
-    ) -> list[PublicationBatchRecord]:
-        """Return unfinished `STAGING` batches (optionally filtered by dataset/version)."""
-        self._ensure_initialized()
-        sql = (
-            "SELECT * FROM publication_batches "
-            "WHERE status = 'STAGING' "
-            "AND (? IS NULL OR dataset_id = ?) "
-            "AND (? IS NULL OR dataset_version = ?) "
-            "ORDER BY created_at_utc, batch_id"
-        )
-        params: list[Any] = [dataset_id, dataset_id, dataset_version, dataset_version]
-        with self._read_conn() as conn:
-            rows = conn.execute(sql, params).fetchall()
-            return [_row_to_batch(row) for row in rows]
-
-    def list_manifests(
-        self,
-        *,
-        dataset_id: str | None = None,
-        dataset_version: str | None = None,
-        publication_states: Sequence[PublicationState] | None = None,
-        partition_key: str | None = None,
-        batch_id: str | None = None,
-    ) -> list[FileManifest]:
-        """List file manifests matching optional exact metadata filters."""
-        self._ensure_initialized()
-        states_json = (
-            json.dumps([state.value for state in publication_states])
-            if publication_states
-            else None
-        )
-        sql = (
-            "SELECT * FROM file_manifests "
-            "WHERE (? IS NULL OR dataset_id = ?) "
-            "AND (? IS NULL OR dataset_version = ?) "
-            "AND (? IS NULL OR partition_key = ?) "
-            "AND (? IS NULL OR batch_id = ?) "
-            "AND (? IS NULL OR publication_state IN (SELECT value FROM json_each(?))) "
-            "ORDER BY created_at_utc, relative_path"
-        )
-        params: list[Any] = [
-            dataset_id,
-            dataset_id,
-            dataset_version,
-            dataset_version,
-            partition_key,
-            partition_key,
-            batch_id,
-            batch_id,
-            states_json,
-            states_json,
-        ]
-        with self._read_conn() as conn:
-            rows = conn.execute(sql, params).fetchall()
-            return [_row_to_manifest(row) for row in rows]
-
-    def list_committed_for_query(
-        self,
-        *,
-        dataset_id: str,
-        dataset_version: str,
-        timeframe: Timeframe,
-        adjustment_status: AdjustmentStatus | None = None,
-        source: str | None = None,
-        instrument_ids: Sequence[str] | None = None,
-        start_time_utc: datetime | None = None,
-        end_time_utc: datetime | None = None,
-        time_bound_column: str = "bar_close_time",
-    ) -> list[FileManifest]:
-        """Select committed Parquet manifests pruned by dataset, timeframe, range, and symbols."""
-        self._ensure_initialized()
-        adj_val = adjustment_status.value if adjustment_status is not None else None
-        inst_json = json.dumps(list(instrument_ids)) if instrument_ids is not None else None
-        start_iso = start_time_utc.astimezone(UTC).isoformat() if start_time_utc else None
-        end_iso = end_time_utc.astimezone(UTC).isoformat() if end_time_utc else None
-        use_open = 1 if time_bound_column == "bar_open_time" else 0
-
-        sql = (
-            "SELECT DISTINCT fm.* FROM file_manifests fm "
-            "LEFT JOIN file_instruments fi ON fi.file_id = fm.file_id "
-            "WHERE fm.dataset_id = ? "
-            "AND fm.dataset_version = ? "
-            "AND fm.publication_state = 'COMMITTED' "
-            "AND fm.timeframe = ? "
-            "AND (? IS NULL OR fm.adjustment_status = ?) "
-            "AND (? IS NULL OR fm.source = ?) "
-            "AND (? IS NULL OR ("
-            "  CASE WHEN ? = 1 THEN fm.max_bar_open_utc ELSE fm.max_bar_close_utc END >= ?"
-            ")) "
-            "AND (? IS NULL OR ("
-            "  CASE WHEN ? = 1 THEN fm.min_bar_open_utc ELSE fm.min_bar_close_utc END <= ?"
-            ")) "
-            "AND (? IS NULL OR fi.instrument_id IN (SELECT value FROM json_each(?))) "
-            "ORDER BY fm.min_bar_open_utc, fm.relative_path"
-        )
-        params: list[Any] = [
-            dataset_id,
-            dataset_version,
-            timeframe.value,
-            adj_val,
-            adj_val,
-            source,
-            source,
-            start_iso,
-            use_open,
-            start_iso,
-            end_iso,
-            use_open,
-            end_iso,
-            inst_json,
-            inst_json,
-        ]
-        with self._read_conn() as conn:
-            rows = conn.execute(sql, params).fetchall()
-            return [_row_to_manifest(row) for row in rows]
-
     def record_quarantine_event(self, record: QuarantineRecord) -> None:
         """Persist metadata for a written quarantine Parquet artifact."""
         self._ensure_initialized()
@@ -1099,47 +1179,6 @@ class WarehouseCatalog:
                 ),
                 created_at_utc=datetime.fromisoformat(str(r["created_at_utc"])),
             )
-
-    def list_quarantine_events(
-        self,
-        *,
-        dataset_id: str | None = None,
-        dataset_version: str | None = None,
-    ) -> list[QuarantineRecord]:
-        """List recorded quarantine events."""
-        self._ensure_initialized()
-        sql = (
-            "SELECT * FROM quarantine_events "
-            "WHERE (? IS NULL OR dataset_id = ?) "
-            "AND (? IS NULL OR dataset_version = ?) "
-            "ORDER BY created_at_utc"
-        )
-        params: list[Any] = [dataset_id, dataset_id, dataset_version, dataset_version]
-        with self._read_conn() as conn:
-            rows = conn.execute(sql, params).fetchall()
-            return [
-                QuarantineRecord(
-                    quarantine_id=str(r["quarantine_id"]),
-                    dataset_id=str(r["dataset_id"]),
-                    dataset_version=str(r["dataset_version"]),
-                    source=str(r["source"]),
-                    timeframe=str(r["timeframe"]) if r["timeframe"] is not None else None,
-                    relative_path=str(r["relative_path"]),
-                    row_count=int(r["row_count"]),
-                    rejected_rows=int(r["rejected_rows"]),
-                    quarantined_rows=int(r["quarantined_rows"]),
-                    issue_counts=json.loads(str(r["issue_counts_json"])),
-                    sha256_checksum=str(r["sha256_checksum"]),
-                    write_idempotency_key=(
-                        str(r["write_idempotency_key"])
-                        if "write_idempotency_key" in set(r.keys())
-                        and r["write_idempotency_key"] is not None
-                        else None
-                    ),
-                    created_at_utc=datetime.fromisoformat(str(r["created_at_utc"])),
-                )
-                for r in rows
-            ]
 
     def list_manifests_for_batch(self, batch_id: str) -> list[FileManifest]:
         """Return all manifests belonging to `batch_id` ordered by path."""

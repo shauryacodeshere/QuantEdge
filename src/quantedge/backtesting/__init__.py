@@ -12,37 +12,9 @@ Dependency boundaries:
 - Must NOT import `api`, `execution`, or broker adapters.
 """
 
-from quantedge.backtesting.clock import SimulationClock, assert_signal_not_executable_before
-from quantedge.backtesting.contracts import (
-    AvailabilityPolicy,
-    BacktestConfig,
-    BacktestReplayResult,
-    BacktestRunIdentity,
-    BacktestRunLifecycleState,
-    BacktestSimulationPolicy,
-    CorporateActionCoverage,
-    DatasetSnapshotRef,
-    ExecutionTimingPolicy,
-    IndexUniverseSelection,
-    QualityReportRef,
-    ReplayStateSnapshot,
-    ReproducibilityManifest,
-    ResearchRunMode,
-    SessionFilterPolicy,
-    SimulationClockSnapshot,
-    SimulationDiagnostics,
-    SourceIdentityRecord,
-    UniverseProvenance,
-    validate_authoritative_accounting_policy,
-    validate_authoritative_execution_policy,
-)
-from quantedge.backtesting.engine import (
-    FixedLotSyntheticIntentProposer,
-    OrderIntentProposer,
-    SizedSyntheticIntentProposer,
-    resolve_source_identity,
-    run_backtest_replay,
-)
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from quantedge.backtesting.exceptions import (
     BacktestConfigError,
     BacktestDataError,
@@ -50,14 +22,6 @@ from quantedge.backtesting.exceptions import (
     BacktestGovernanceError,
     BacktestLookaheadError,
 )
-from quantedge.backtesting.execution_sim import (
-    AmbiguousIntrabarPolicy,
-    FillTimingAssumption,
-    OhlcExecutionSimulator,
-    OutOfRangeFillPricePolicy,
-    SimulationExecutionPolicy,
-)
-from quantedge.backtesting.governed_replay import GovernedReplayResult, run_governed_replay
 from quantedge.backtesting.liquidity import (
     BarLiquidityAllocator,
     LiquidityAllocation,
@@ -80,11 +44,6 @@ from quantedge.backtesting.orders import (
     compute_deterministic_fill_id,
     compute_deterministic_order_id,
 )
-from quantedge.backtesting.replay import (
-    TimeBoundedStrategyContext,
-    validate_replay_dataset_and_files,
-)
-from quantedge.backtesting.run_store import BacktestRunStore
 from quantedge.backtesting.slippage import (
     FixedBpsSlippageModel,
     SlippageModel,
@@ -94,6 +53,105 @@ from quantedge.backtesting.slippage import (
     align_price_to_tick,
     is_price_aligned_to_tick,
 )
+
+if TYPE_CHECKING:
+    from quantedge.backtesting.clock import SimulationClock, assert_signal_not_executable_before
+    from quantedge.backtesting.contracts import (
+        AvailabilityPolicy,
+        BacktestConfig,
+        BacktestReplayResult,
+        BacktestRunIdentity,
+        BacktestRunLifecycleState,
+        BacktestSimulationPolicy,
+        CorporateActionCoverage,
+        DatasetSnapshotRef,
+        ExecutionTimingPolicy,
+        IndexUniverseSelection,
+        QualityReportRef,
+        ReplayStateSnapshot,
+        ReproducibilityManifest,
+        ResearchRunMode,
+        SessionFilterPolicy,
+        SimulationClockSnapshot,
+        SimulationDiagnostics,
+        SourceIdentityRecord,
+        UniverseProvenance,
+        validate_authoritative_accounting_policy,
+        validate_authoritative_execution_policy,
+    )
+    from quantedge.backtesting.engine import (
+        FixedLotSyntheticIntentProposer,
+        OrderIntentProposer,
+        SizedSyntheticIntentProposer,
+        resolve_source_identity,
+        run_backtest_replay,
+    )
+    from quantedge.backtesting.execution_sim import (
+        AmbiguousIntrabarPolicy,
+        FillTimingAssumption,
+        OhlcExecutionSimulator,
+        OutOfRangeFillPricePolicy,
+        SimulationExecutionPolicy,
+    )
+    from quantedge.backtesting.governed_replay import GovernedReplayResult, run_governed_replay
+    from quantedge.backtesting.replay import (
+        TimeBoundedStrategyContext,
+        validate_replay_dataset_and_files,
+    )
+    from quantedge.backtesting.run_store import BacktestRunStore
+
+
+# Evidence-only consumers can import order and reconciliation contracts without loading replay.
+_LAZY_EXPORTS = {
+    "AmbiguousIntrabarPolicy": "execution_sim",
+    "AvailabilityPolicy": "contracts",
+    "BacktestConfig": "contracts",
+    "BacktestReplayResult": "contracts",
+    "BacktestRunIdentity": "contracts",
+    "BacktestRunLifecycleState": "contracts",
+    "BacktestRunStore": "run_store",
+    "BacktestSimulationPolicy": "contracts",
+    "CorporateActionCoverage": "contracts",
+    "DatasetSnapshotRef": "contracts",
+    "ExecutionTimingPolicy": "contracts",
+    "FillTimingAssumption": "execution_sim",
+    "FixedLotSyntheticIntentProposer": "engine",
+    "GovernedReplayResult": "governed_replay",
+    "IndexUniverseSelection": "contracts",
+    "OhlcExecutionSimulator": "execution_sim",
+    "OrderIntentProposer": "engine",
+    "OutOfRangeFillPricePolicy": "execution_sim",
+    "QualityReportRef": "contracts",
+    "ReplayStateSnapshot": "contracts",
+    "ReproducibilityManifest": "contracts",
+    "ResearchRunMode": "contracts",
+    "SessionFilterPolicy": "contracts",
+    "SimulationClock": "clock",
+    "SimulationClockSnapshot": "contracts",
+    "SimulationDiagnostics": "contracts",
+    "SimulationExecutionPolicy": "execution_sim",
+    "SizedSyntheticIntentProposer": "engine",
+    "SourceIdentityRecord": "contracts",
+    "TimeBoundedStrategyContext": "replay",
+    "UniverseProvenance": "contracts",
+    "assert_signal_not_executable_before": "clock",
+    "resolve_source_identity": "engine",
+    "run_backtest_replay": "engine",
+    "run_governed_replay": "governed_replay",
+    "validate_authoritative_accounting_policy": "contracts",
+    "validate_authoritative_execution_policy": "contracts",
+    "validate_replay_dataset_and_files": "replay",
+}
+
+
+def __getattr__(name: str) -> object:
+    if name not in _LAZY_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(f".{_LAZY_EXPORTS[name]}", __name__)
+    value: object = getattr(module, name)
+    globals()[name] = value
+    return value
+
 
 __all__ = [
     "ALLOWED_ORDER_TRANSITIONS",

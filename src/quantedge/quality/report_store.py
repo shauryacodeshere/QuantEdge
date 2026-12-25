@@ -15,7 +15,7 @@ from quantedge.quality.contracts import (
     DatasetReconciliationReport,
     QualityReportRevisionEntry,
 )
-from quantedge.quality.exceptions import QualityReportIntegrityError
+from quantedge.quality.exceptions import QualityReportIntegrityError, QualityReportNotFoundError
 from quantedge.storage.contracts import resolve_safe_path, validate_safe_token
 
 
@@ -23,7 +23,129 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-class QualityReportStore:
+class QualityReportReader:
+    """Read checksum-verified revisions without creating directories or lockfiles."""
+
+    def __init__(self, warehouse_root: Path) -> None:
+        self._root = warehouse_root.resolve()
+        self._reports_root = self._root / "gold" / "quality_reports"
+
+    _max_artifact_bytes: int | None = 16 * 1024 * 1024
+
+    def _read_bytes(self, path: Path) -> bytes:
+        if self._max_artifact_bytes is None:
+            return path.read_bytes()
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise QualityReportIntegrityError(
+                "Quality artifact must be a single-link regular file."
+            )
+        with path.open("rb") as handle:
+            data = handle.read(self._max_artifact_bytes + 1)
+        if len(data) > self._max_artifact_bytes:
+            raise QualityReportIntegrityError("Quality artifact exceeds the inspection budget.")
+        return data
+
+    def _dataset_dir(self, dataset_id: str, dataset_version: str) -> Path:
+        safe_id = validate_safe_token(dataset_id, field_name="dataset_id")
+        safe_ver = validate_safe_token(dataset_version, field_name="dataset_version")
+        target = resolve_safe_path(self._root, "gold", "quality_reports", safe_id, safe_ver)
+        if (
+            self._max_artifact_bytes is not None
+            and target != self._reports_root / safe_id / safe_ver
+        ):
+            raise QualityReportIntegrityError("Quality report directory must not be a symlink.")
+        return target
+
+    def _index_path(self, dataset_id: str, dataset_version: str) -> Path:
+        ds_dir = self._dataset_dir(dataset_id, dataset_version)
+        target = resolve_safe_path(ds_dir, "manifest_index.json")
+        if self._max_artifact_bytes is not None and target != ds_dir / "manifest_index.json":
+            raise QualityReportIntegrityError("Quality report index must not be a symlink.")
+        return target
+
+    def _read_index_unlocked(
+        self, dataset_id: str, dataset_version: str
+    ) -> tuple[QualityReportRevisionEntry, ...]:
+        index_path = self._index_path(dataset_id, dataset_version)
+        if not index_path.is_file():
+            return ()
+        raw = json.loads(self._read_bytes(index_path))
+        if not isinstance(raw, list):
+            raise QualityReportIntegrityError("Corrupted quality report manifest_index.json.")
+        entries = [QualityReportRevisionEntry.model_validate(item) for item in raw]
+        if any(
+            (entry.dataset_id, entry.dataset_version) != (dataset_id, dataset_version)
+            for entry in entries
+        ) or len({entry.revision for entry in entries}) != len(entries):
+            raise QualityReportIntegrityError("Inconsistent quality report revision index.")
+        return tuple(sorted(entries, key=lambda r: r.revision))
+
+    def list_revisions(
+        self, *, dataset_id: str, dataset_version: str
+    ) -> tuple[QualityReportRevisionEntry, ...]:
+        """Return ordered report revisions for `(dataset_id, dataset_version)`."""
+        return self._read_index_unlocked(dataset_id, dataset_version)
+
+    def load_report(
+        self, *, dataset_id: str, dataset_version: str, revision: int | None = None
+    ) -> tuple[DatasetReconciliationReport, QualityReportRevisionEntry]:
+        """Verify SHA-256 integrity and load the requested (or latest) quality report."""
+        revs = self.list_revisions(dataset_id=dataset_id, dataset_version=dataset_version)
+        if not revs:
+            raise QualityReportNotFoundError(
+                f"No quality reports persisted for {dataset_id}@{dataset_version}."
+            )
+        chosen = (
+            revs[-1]
+            if revision is None
+            else next((r for r in revs if r.revision == revision), None)
+        )
+        if chosen is None:
+            raise QualityReportNotFoundError(
+                f"Quality report revision {revision} not found for {dataset_id}@{dataset_version}."
+            )
+        name = f"rev_{chosen.revision:04d}_{chosen.report_id}.json"
+        expected = self._dataset_dir(dataset_id, dataset_version) / name
+        target = resolve_safe_path(self._root, *chosen.relative_path.split("/"))
+        if (
+            target != expected
+            or chosen.relative_path != expected.relative_to(self._root).as_posix()
+        ):
+            raise QualityReportIntegrityError("Invalid path for indexed quality revision.")
+        if not target.is_file():
+            raise QualityReportIntegrityError(
+                f"Missing quality report artifact: {chosen.relative_path}"
+            )
+        raw_bytes = self._read_bytes(target)
+        if _sha256_bytes(raw_bytes) != chosen.sha256_checksum:
+            raise QualityReportIntegrityError(
+                f"SHA-256 checksum mismatch on quality report {chosen.relative_path}."
+            )
+        report = DatasetReconciliationReport.model_validate_json(raw_bytes)
+        if (
+            report.report_id != chosen.report_id
+            or report.dataset_id != chosen.dataset_id
+            or report.dataset_version != chosen.dataset_version
+            or report.dataset_snapshot_digest != chosen.dataset_snapshot_digest
+            or report.reference_snapshot_id != chosen.reference_snapshot_id
+            or report.ingestion_evidence_sha256 != chosen.ingestion_evidence_sha256
+        ):
+            raise QualityReportIntegrityError("Quality report and index identity differ.")
+        return report, chosen
+
+    def verify_all_reports(self, *, dataset_id: str, dataset_version: str) -> int:
+        """Verify every persisted revision exists and passes exact SHA-256 checks."""
+        revs = self.list_revisions(dataset_id=dataset_id, dataset_version=dataset_version)
+        for rev in revs:
+            self.load_report(
+                dataset_id=dataset_id,
+                dataset_version=dataset_version,
+                revision=rev.revision,
+            )
+        return len(revs)
+
+
+class QualityReportStore(QualityReportReader):
     """File-backed atomic report repository under `warehouse_root/gold/quality_reports/`.
 
     Design choice: Persists lightweight (~KiB) aggregated reports as checksum-verified,
@@ -31,9 +153,10 @@ class QualityReportStore:
     a 4th operational SQLite database or modifying catalog schema `1.2.0`.
     """
 
+    _max_artifact_bytes = None
+
     def __init__(self, warehouse_root: Path) -> None:
-        self._root = warehouse_root.resolve()
-        self._reports_root = resolve_safe_path(self._root, "gold", "quality_reports")
+        super().__init__(warehouse_root)
         self._reports_root.mkdir(parents=True, exist_ok=True)
         self._lock_path = resolve_safe_path(self._reports_root, "quality_reports.lock")
 
@@ -46,15 +169,6 @@ class QualityReportStore:
                 yield
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
-    def _dataset_dir(self, dataset_id: str, dataset_version: str) -> Path:
-        safe_id = validate_safe_token(dataset_id, field_name="dataset_id")
-        safe_ver = validate_safe_token(dataset_version, field_name="dataset_version")
-        return resolve_safe_path(self._reports_root, safe_id, safe_ver)
-
-    def _index_path(self, dataset_id: str, dataset_version: str) -> Path:
-        ds_dir = self._dataset_dir(dataset_id, dataset_version)
-        return resolve_safe_path(ds_dir, "manifest_index.json")
 
     def _atomic_write_bytes(self, target: Path, payload: bytes) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,62 +237,3 @@ class QualityReportStore:
             ).encode("utf-8")
             self._atomic_write_bytes(index_path, index_bytes)
             return entry
-
-    def _read_index_unlocked(
-        self, dataset_id: str, dataset_version: str
-    ) -> tuple[QualityReportRevisionEntry, ...]:
-        index_path = self._index_path(dataset_id, dataset_version)
-        if not index_path.is_file():
-            return ()
-        raw = json.loads(index_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, list):
-            raise QualityReportIntegrityError("Corrupted quality report manifest_index.json.")
-        entries = [QualityReportRevisionEntry.model_validate(item) for item in raw]
-        return tuple(sorted(entries, key=lambda r: r.revision))
-
-    def list_revisions(
-        self, *, dataset_id: str, dataset_version: str
-    ) -> tuple[QualityReportRevisionEntry, ...]:
-        """Return ordered report revisions for `(dataset_id, dataset_version)`."""
-        return self._read_index_unlocked(dataset_id, dataset_version)
-
-    def load_report(
-        self, *, dataset_id: str, dataset_version: str, revision: int | None = None
-    ) -> tuple[DatasetReconciliationReport, QualityReportRevisionEntry]:
-        """Verify SHA-256 integrity and load the requested (or latest) quality report."""
-        revs = self.list_revisions(dataset_id=dataset_id, dataset_version=dataset_version)
-        if not revs:
-            raise QualityReportIntegrityError(
-                f"No quality reports persisted for {dataset_id}@{dataset_version}."
-            )
-        chosen = (
-            revs[-1]
-            if revision is None
-            else next((r for r in revs if r.revision == revision), None)
-        )
-        if chosen is None:
-            raise QualityReportIntegrityError(
-                f"Quality report revision {revision} not found for {dataset_id}@{dataset_version}."
-            )
-        target = resolve_safe_path(self._root, *chosen.relative_path.split("/"))
-        if not target.is_file():
-            raise QualityReportIntegrityError(
-                f"Missing quality report artifact: {chosen.relative_path}"
-            )
-        raw_bytes = target.read_bytes()
-        if _sha256_bytes(raw_bytes) != chosen.sha256_checksum:
-            raise QualityReportIntegrityError(
-                f"SHA-256 checksum mismatch on quality report {chosen.relative_path}."
-            )
-        return DatasetReconciliationReport.model_validate_json(raw_bytes.decode("utf-8")), chosen
-
-    def verify_all_reports(self, *, dataset_id: str, dataset_version: str) -> int:
-        """Verify every persisted revision exists and passes exact SHA-256 checks."""
-        revs = self.list_revisions(dataset_id=dataset_id, dataset_version=dataset_version)
-        for rev in revs:
-            self.load_report(
-                dataset_id=dataset_id,
-                dataset_version=dataset_version,
-                revision=rev.revision,
-            )
-        return len(revs)

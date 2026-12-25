@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 from quantedge.backtesting.contracts import BacktestReplayResult
@@ -19,6 +20,7 @@ from quantedge.portfolio import (
     PortfolioReconciliationError,
     iter_equity_history_parquet,
 )
+from quantedge.portfolio.equity_history import read_equity_history_page
 from quantedge.storage import resolve_safe_path, validate_safe_token
 
 
@@ -182,3 +184,140 @@ class BacktestRunStore:
             if tmp_path.exists():
                 tmp_path.unlink()
             raise
+
+
+class BacktestRunReader:
+    """Strictly read-only access to persisted `BacktestReplayResult` artifacts."""
+
+    def __init__(self, warehouse_root: Path) -> None:
+        self._root = warehouse_root.resolve()
+        self._runs_dir = resolve_safe_path(self._root, "gold", "backtest_runs")
+
+    def _run_path(self, run_id: str) -> Path:
+        safe_id = validate_safe_token(run_id, field_name="run_id")
+        return resolve_safe_path(self._runs_dir, f"{safe_id}.json")
+
+    def _sha_path(self, run_id: str) -> Path:
+        safe_id = validate_safe_token(run_id, field_name="run_id")
+        return resolve_safe_path(self._runs_dir, f"{safe_id}.sha256")
+
+    def _equity_path(self, run_id: str) -> Path:
+        safe_id = validate_safe_token(run_id, field_name="run_id")
+        return resolve_safe_path(self._runs_dir, f"{safe_id}.equity.parquet")
+
+    def _equity_sha_path(self, run_id: str) -> Path:
+        safe_id = validate_safe_token(run_id, field_name="run_id")
+        return resolve_safe_path(self._runs_dir, f"{safe_id}.equity.sha256")
+
+    def _is_safe_file(self, path: Path) -> bool:
+        try:
+            return path.is_file() and not path.is_symlink()
+        except OSError:
+            return False
+
+    def list_run_ids(self, *, limit: int | None = None, offset: int = 0) -> tuple[str, ...]:
+        """Return deterministically sorted regular-file run IDs without creating directories."""
+        if not self._runs_dir.is_dir():
+            return ()
+        run_ids: list[str] = []
+        for entry in self._runs_dir.iterdir():
+            if entry.suffix != ".json" or entry.name.startswith("."):
+                continue
+            if not self._is_safe_file(entry):
+                continue
+            try:
+                safe_id = validate_safe_token(entry.stem, field_name="run_id")
+            except ValueError:
+                continue
+            run_ids.append(safe_id)
+        run_ids.sort()
+        if limit is None:
+            return tuple(run_ids[offset:])
+        return tuple(run_ids[offset : offset + limit])
+
+    def load_run(self, run_id: str) -> BacktestReplayResult:
+        """Load and verify SHA-256 integrity of a stored run without writing anything."""
+        target = self._run_path(run_id)
+        sha_target = self._sha_path(run_id)
+        if not self._is_safe_file(target):
+            raise FileNotFoundError(f"Backtest run {run_id!r} not found.")
+        if not self._is_safe_file(sha_target):
+            raise BacktestDataError(f"Checksum sidecar missing for backtest run {run_id!r}.")
+        raw = target.read_bytes()
+        expected = sha_target.read_text(encoding="utf-8").strip()
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != expected:
+            raise BacktestDataError(f"Checksum mismatch for backtest run {run_id!r}.")
+        result = BacktestReplayResult.model_validate_json(raw)
+        BacktestRunStore._check_execution_profile(result)
+        return result
+
+    def iter_verified_equity_history(
+        self,
+        result: BacktestReplayResult,
+        *,
+        batch_size: int = 512,
+    ) -> Iterator[PortfolioEquitySnapshot]:
+        """Stream verified equity snapshots for an already loaded run."""
+        run_id = result.identity.run_id
+        if result.accounting_report is None:
+            raise BacktestDataError(f"Backtest run {run_id!r} has no accounting_report.")
+        ref = result.accounting_report.equity_history_ref
+        if ref is None or not result.accounting_report.equity_history_complete_persisted:
+            raise BacktestDataError(
+                f"Backtest run {run_id!r} lacks complete persisted equity_history_ref."
+            )
+        eq_path = self._equity_path(run_id)
+        eq_sha_path = self._equity_sha_path(run_id)
+        if not self._is_safe_file(eq_path) or not self._is_safe_file(eq_sha_path):
+            raise BacktestDataError(f"Equity history artifact missing for backtest run {run_id!r}.")
+        sidecar_sha = eq_sha_path.read_text(encoding="utf-8").strip()
+        if sidecar_sha != ref.sha256_checksum:
+            raise BacktestDataError(f"Equity sidecar checksum mismatch for {run_id!r}.")
+        try:
+            yield from iter_equity_history_parquet(
+                eq_path,
+                expected_file_sha256=ref.sha256_checksum,
+                expected_content_sha256=result.accounting_report.equity_history_sha256,
+                expected_row_count=result.accounting_report.equity_history_total_count,
+                batch_size=batch_size,
+            )
+        except PortfolioReconciliationError as exc:
+            raise BacktestDataError(f"Equity history integrity verification failed: {exc}") from exc
+
+    def read_equity_page(
+        self,
+        result: BacktestReplayResult,
+        *,
+        offset: int,
+        limit: int,
+        batch_size: int = 4_096,
+    ) -> tuple[list[PortfolioEquitySnapshot], Decimal | None, int, bool]:
+        """Read a bounded verified equity page without decoding skipped rows."""
+        run_id = result.identity.run_id
+        if result.accounting_report is None:
+            raise BacktestDataError(f"Backtest run {run_id!r} has no accounting_report.")
+        ref = result.accounting_report.equity_history_ref
+        if ref is None or not result.accounting_report.equity_history_complete_persisted:
+            raise BacktestDataError(
+                f"Backtest run {run_id!r} lacks complete persisted equity_history_ref."
+            )
+        eq_path = self._equity_path(run_id)
+        eq_sha_path = self._equity_sha_path(run_id)
+        if not self._is_safe_file(eq_path) or not self._is_safe_file(eq_sha_path):
+            raise BacktestDataError(f"Equity history artifact missing for backtest run {run_id!r}.")
+        sidecar_sha = eq_sha_path.read_text(encoding="utf-8").strip()
+        if sidecar_sha != ref.sha256_checksum:
+            raise BacktestDataError(f"Equity sidecar checksum mismatch for {run_id!r}.")
+        try:
+            return read_equity_history_page(
+                eq_path,
+                offset=offset,
+                limit=limit,
+                expected_file_sha256=ref.sha256_checksum,
+                expected_content_sha256=result.accounting_report.equity_history_sha256,
+                expected_row_count=result.accounting_report.equity_history_total_count,
+                batch_size=batch_size,
+            )
+        except PortfolioReconciliationError as exc:
+            raise BacktestDataError(f"Equity history integrity verification failed: {exc}") from exc

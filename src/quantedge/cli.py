@@ -191,6 +191,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     operations_parser.add_argument("--store", type=Path, required=True)
 
+    api_parser = subparsers.add_parser("api-serve", help="Serve the loopback-only research API.")
+    api_parser.add_argument("--host", default="127.0.0.1")
+    api_parser.add_argument("--port", type=int, default=8000)
+    api_parser.add_argument("--alert-store", type=Path, default=None)
+    api_parser.add_argument("--experiment-registry", type=Path, default=None)
+    api_parser.add_argument("--model-registry", type=Path, default=None)
+    _add_config_args(api_parser)
+
     auth_url_parser = subparsers.add_parser(
         "fyers-auth-url",
         help="Generate the manual FYERS v3 browser login URL and CSRF state.",
@@ -672,7 +680,7 @@ def _run_version() -> int:
         "name": "quantedge",
         "version": __version__,
         "python_version": platform.python_version(),
-        "phase": "phase-6a4-verified-synthetic-operational-monitoring-and-safeguards",
+        "phase": "phase-8a5b-verified-local-research-dashboard",
     }
     print(json.dumps(payload, indent=2))
     return 0
@@ -2874,6 +2882,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return dispatch(args)
     if args.command == "version":
         return _run_version()
+    if args.command == "api-serve":
+        from quantedge.api.server import serve
+
+        return serve(
+            host=args.host,
+            port=args.port,
+            alert_store=args.alert_store,
+            experiment_registry=args.experiment_registry,
+            model_registry=args.model_registry,
+            config_file=args.config,
+            env_file=args.env_file,
+        )
     if args.command == "operational-status":
         from quantedge.monitoring.cli import inspect_operations
 

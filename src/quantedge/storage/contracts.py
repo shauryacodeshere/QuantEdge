@@ -737,6 +737,7 @@ class CandleQuery(BaseModel):
     require_sealed: bool = Field(default=False)
     integrity_mode: IntegrityCheckMode = Field(default=IntegrityCheckMode.CHECKSUM)
     limit: int | None = Field(default=None, ge=1)
+    offset: int = Field(default=0, ge=0)
 
     @field_validator("dataset_id", "dataset_version")
     @classmethod

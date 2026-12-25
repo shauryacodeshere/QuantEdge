@@ -20,7 +20,11 @@ from quantedge.ingestion.jobs import (
     PlanStatusSummary,
     validate_job_transition,
 )
-from quantedge.ingestion.ops_db import IngestionOpsDatabase, OperationalStoreError
+from quantedge.ingestion.ops_db import (
+    IngestionOpsDatabase,
+    IngestionOpsReader,
+    OperationalStoreError,
+)
 from quantedge.ingestion.planner import IngestionPlan
 from quantedge.market_data import Timeframe
 
@@ -108,8 +112,144 @@ def _row_to_job(row: sqlite3.Row) -> IngestionJobRecord:
     )
 
 
-class SQLiteJobStore:
+class SQLiteJobStoreReader:
+    """Query persisted plans, jobs and attempts through a read-only database port."""
+
+    def __init__(self, db: IngestionOpsReader) -> None:
+        self._db = db
+
+    def get_job(self, job_id: str) -> IngestionJobRecord | None:
+        """Fetch a single job snapshot by `job_id`."""
+        with self._db.read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM ingestion_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            return _row_to_job(row) if row is not None else None
+
+    def list_jobs(
+        self,
+        *,
+        plan_id: str | None = None,
+        status: JobStatus | None = None,
+        limit: int = -1,
+        offset: int = 0,
+    ) -> list[IngestionJobRecord]:
+        """List jobs filtered deterministically by optional `plan_id` and `status`."""
+        with self._db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM ingestion_jobs
+                WHERE (? IS NULL OR plan_id = ?)
+                  AND (? IS NULL OR status = ?)
+                ORDER BY created_at_utc, start_time_utc, instrument_id, job_id LIMIT ? OFFSET ?
+                """,
+                (
+                    plan_id,
+                    plan_id,
+                    status.value if status is not None else None,
+                    status.value if status is not None else None,
+                    limit,
+                    offset,
+                ),
+            ).fetchall()
+            return [_row_to_job(r) for r in rows]
+
+    def list_attempts(
+        self, job_id: str, *, limit: int = -1, offset: int = 0
+    ) -> list[IngestionJobAttemptRecord]:
+        """List immutable attempt history records for `job_id`."""
+        with self._db.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM ingestion_job_attempts
+                WHERE job_id = ?
+                ORDER BY attempt_number, started_at_utc, attempt_id LIMIT ? OFFSET ?
+                """,
+                (job_id, limit, offset),
+            ).fetchall()
+            return [
+                IngestionJobAttemptRecord(
+                    attempt_id=str(r["attempt_id"]),
+                    job_id=str(r["job_id"]),
+                    attempt_number=int(r["attempt_number"]),
+                    worker_id=str(r["worker_id"]),
+                    started_at_utc=datetime.fromisoformat(str(r["started_at_utc"])),
+                    finished_at_utc=_opt_dt(r["finished_at_utc"]),
+                    outcome=str(r["outcome"]),
+                    http_attempts_used=int(r["http_attempts_used"]),
+                    failure_category=(
+                        FailureCategory(str(r["failure_category"]))
+                        if r["failure_category"] is not None
+                        else None
+                    ),
+                    failure_detail=(
+                        str(r["failure_detail"]) if r["failure_detail"] is not None else None
+                    ),
+                )
+                for r in rows
+            ]
+
+    def list_plans(self, *, limit: int = -1, offset: int = 0) -> list[PlanStatusSummary]:
+        """Return aggregate non-secret summaries for all persisted plans."""
+        with self._db.read_conn() as conn:
+            plan_rows = conn.execute(
+                "SELECT plan_id FROM ingestion_plans ORDER BY created_at_utc, plan_id "
+                "LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return [self.get_plan_summary(str(r["plan_id"])) for r in plan_rows]
+
+    def get_plan_summary(self, plan_id: str) -> PlanStatusSummary:
+        """Compute deterministic aggregate job & coverage counts for `plan_id`."""
+        with self._db.read_conn() as conn:
+            p_row = conn.execute(
+                "SELECT * FROM ingestion_plans WHERE plan_id = ?", (plan_id,)
+            ).fetchone()
+            if p_row is None:
+                raise IngestionJobError(f"Unknown ingestion plan {plan_id!r}.")
+            job_rows = conn.execute(
+                "SELECT status, COUNT(*) AS job_count, SUM(returned_rows) AS returned_rows, "
+                "SUM(published_rows) AS published_rows, SUM(rejected_rows) AS rejected_rows, "
+                "SUM(quarantined_rows) AS quarantined_rows "
+                "FROM ingestion_jobs WHERE plan_id = ? GROUP BY status",
+                (plan_id,),
+            ).fetchall()
+
+        counts: dict[str, int] = {}
+        total_ret = 0
+        total_pub = 0
+        total_rej = 0
+        total_quar = 0
+        for jr in job_rows:
+            counts[JobStatus(str(jr["status"])).value] = int(jr["job_count"])
+            total_ret += int(jr["returned_rows"])
+            total_pub += int(jr["published_rows"])
+            total_rej += int(jr["rejected_rows"])
+            total_quar += int(jr["quarantined_rows"])
+
+        return PlanStatusSummary(
+            plan_id=str(p_row["plan_id"]),
+            dataset_id=str(p_row["dataset_id"]),
+            dataset_version=str(p_row["dataset_version"]),
+            provider=str(p_row["provider"]),
+            timeframe=Timeframe(str(p_row["timeframe"])),
+            start_time_utc=datetime.fromisoformat(str(p_row["start_time_utc"])),
+            effective_end_time_utc=datetime.fromisoformat(str(p_row["effective_end_time_utc"])),
+            total_jobs=sum(counts.values()),
+            counts_by_status=dict(sorted(counts.items())),
+            total_returned_rows=total_ret,
+            total_published_rows=total_pub,
+            total_rejected_rows=total_rej,
+            total_quarantined_rows=total_quar,
+            coverage_verified=False,
+        )
+
+
+class SQLiteJobStore(SQLiteJobStoreReader):
     """Single-host SQLite store managing plans, deterministic jobs, leases, and retries."""
+
+    _db: IngestionOpsDatabase
 
     def __init__(self, db: IngestionOpsDatabase) -> None:
         self._db = db
@@ -211,72 +351,6 @@ class SQLiteJobStore:
                 (plan.plan_id,),
             ).fetchall()
             return [_row_to_job(r) for r in rows]
-
-    def get_job(self, job_id: str) -> IngestionJobRecord | None:
-        """Fetch a single job snapshot by `job_id`."""
-        with self._db.read_conn() as conn:
-            row = conn.execute(
-                "SELECT * FROM ingestion_jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-            return _row_to_job(row) if row is not None else None
-
-    def list_jobs(
-        self,
-        *,
-        plan_id: str | None = None,
-        status: JobStatus | None = None,
-    ) -> list[IngestionJobRecord]:
-        """List jobs filtered deterministically by optional `plan_id` and `status`."""
-        with self._db.read_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM ingestion_jobs
-                WHERE (? IS NULL OR plan_id = ?)
-                  AND (? IS NULL OR status = ?)
-                ORDER BY created_at_utc, start_time_utc, instrument_id, job_id
-                """,
-                (
-                    plan_id,
-                    plan_id,
-                    status.value if status is not None else None,
-                    status.value if status is not None else None,
-                ),
-            ).fetchall()
-            return [_row_to_job(r) for r in rows]
-
-    def list_attempts(self, job_id: str) -> list[IngestionJobAttemptRecord]:
-        """List immutable attempt history records for `job_id`."""
-        with self._db.read_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM ingestion_job_attempts
-                WHERE job_id = ?
-                ORDER BY attempt_number ASC, started_at_utc ASC
-                """,
-                (job_id,),
-            ).fetchall()
-            return [
-                IngestionJobAttemptRecord(
-                    attempt_id=str(r["attempt_id"]),
-                    job_id=str(r["job_id"]),
-                    attempt_number=int(r["attempt_number"]),
-                    worker_id=str(r["worker_id"]),
-                    started_at_utc=datetime.fromisoformat(str(r["started_at_utc"])),
-                    finished_at_utc=_opt_dt(r["finished_at_utc"]),
-                    outcome=str(r["outcome"]),
-                    http_attempts_used=int(r["http_attempts_used"]),
-                    failure_category=(
-                        FailureCategory(str(r["failure_category"]))
-                        if r["failure_category"] is not None
-                        else None
-                    ),
-                    failure_detail=(
-                        str(r["failure_detail"]) if r["failure_detail"] is not None else None
-                    ),
-                )
-                for r in rows
-            ]
 
     def claim_next_job(
         self,
@@ -1065,53 +1139,3 @@ class SQLiteJobStore:
             if job.status not in TERMINAL_JOB_STATUSES:
                 cancelled.append(self.cancel_job(job_id=job.job_id, reason=reason, now_utc=now_dt))
         return cancelled
-
-    def list_plans(self) -> list[PlanStatusSummary]:
-        """Return aggregate non-secret summaries for all persisted plans."""
-        with self._db.read_conn() as conn:
-            plan_rows = conn.execute(
-                "SELECT * FROM ingestion_plans ORDER BY created_at_utc ASC, plan_id ASC"
-            ).fetchall()
-        return [self.get_plan_summary(str(r["plan_id"])) for r in plan_rows]
-
-    def get_plan_summary(self, plan_id: str) -> PlanStatusSummary:
-        """Compute deterministic aggregate job & coverage counts for `plan_id`."""
-        with self._db.read_conn() as conn:
-            p_row = conn.execute(
-                "SELECT * FROM ingestion_plans WHERE plan_id = ?", (plan_id,)
-            ).fetchone()
-            if p_row is None:
-                raise IngestionJobError(f"Unknown ingestion plan {plan_id!r}.")
-            job_rows = conn.execute(
-                "SELECT * FROM ingestion_jobs WHERE plan_id = ?", (plan_id,)
-            ).fetchall()
-
-        counts: dict[str, int] = {}
-        total_ret = 0
-        total_pub = 0
-        total_rej = 0
-        total_quar = 0
-        for jr in job_rows:
-            st = str(jr["status"])
-            counts[st] = counts.get(st, 0) + 1
-            total_ret += int(jr["returned_rows"])
-            total_pub += int(jr["published_rows"])
-            total_rej += int(jr["rejected_rows"])
-            total_quar += int(jr["quarantined_rows"])
-
-        return PlanStatusSummary(
-            plan_id=str(p_row["plan_id"]),
-            dataset_id=str(p_row["dataset_id"]),
-            dataset_version=str(p_row["dataset_version"]),
-            provider=str(p_row["provider"]),
-            timeframe=Timeframe(str(p_row["timeframe"])),
-            start_time_utc=datetime.fromisoformat(str(p_row["start_time_utc"])),
-            effective_end_time_utc=datetime.fromisoformat(str(p_row["effective_end_time_utc"])),
-            total_jobs=len(job_rows),
-            counts_by_status=dict(sorted(counts.items())),
-            total_returned_rows=total_ret,
-            total_published_rows=total_pub,
-            total_rejected_rows=total_rej,
-            total_quarantined_rows=total_quar,
-            coverage_verified=False,
-        )

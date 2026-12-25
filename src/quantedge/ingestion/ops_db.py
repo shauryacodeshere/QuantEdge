@@ -16,6 +16,7 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
+from quantedge.core.readonly_sqlite import read_sqlite
 from quantedge.ingestion.exceptions import IngestionError
 
 SUPPORTED_OPS_SCHEMA_VERSIONS = frozenset({"1.0.0", "1.1.0"})
@@ -173,7 +174,29 @@ _OPS_DDL_STATEMENTS: tuple[str, ...] = (
 )
 
 
-class IngestionOpsDatabase:
+class IngestionOpsReader:
+    """Read plans and jobs without creating or migrating the operational store."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+
+    @contextmanager
+    def read_conn(self) -> Iterator[sqlite3.Connection]:
+        with read_sqlite(
+            self._db_path,
+            version_query="SELECT schema_version FROM ops_schema_meta "
+            "ORDER BY applied_at_utc DESC, schema_version DESC LIMIT 1",
+            versions=SUPPORTED_OPS_SCHEMA_VERSIONS,
+        ) as conn:
+            yield conn
+
+    @property
+    def db_path(self) -> Path:
+        """Return operational SQLite database path."""
+        return self._db_path
+
+
+class IngestionOpsDatabase(IngestionOpsReader):
     """Shared connection, WAL, transaction, and schema-version manager for `ingestion_ops`."""
 
     def __init__(
@@ -189,11 +212,6 @@ class IngestionOpsDatabase:
         self._wal_mode = wal_mode
         self._busy_timeout_ms = busy_timeout_ms
         self._initialized = False
-
-    @property
-    def db_path(self) -> Path:
-        """Return operational SQLite database path."""
-        return self._db_path
 
     def connect(self) -> sqlite3.Connection:
         """Open a configured SQLite connection with foreign keys and busy timeout enabled."""

@@ -13,3 +13,7 @@ class QualityConfigurationError(QualityError):
 
 class QualityReportIntegrityError(QualityError):
     """Raised when a persisted quality report fails SHA-256 or path integrity checks."""
+
+
+class QualityReportNotFoundError(QualityReportIntegrityError):
+    """The requested quality revision has no index entry."""

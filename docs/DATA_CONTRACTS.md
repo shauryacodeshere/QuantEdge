@@ -825,3 +825,56 @@ The new settings and receipt fields are opt-in, with no rewrite of older journal
 `last_projected_journal_sequence` denotes the highest contiguous verified journal sequence projected in this store. Decision incidents, lifecycle events, outbox mutations, reports and the cursor commit in one SQLite transaction. A repeated sequence in the verified prefix is a no-op. A later sequence with a missing predecessor is rejected. Verified resume and completion records advance the cursor without replacing the latest health reports. A journal-bound alert store receives projected health only through the execution journal. Verified operator resolution records a lifecycle action without advancing the projection. No primary journal schema or replay artifact format changed.
 
 Prior alert stores can contain a high watermark from the gap-prone projector. Status reports `projection_rebuild_required` for those stores, with no verified progress or latest health reports. Keep their incident and delivery history for inspection. Rebuild into a fresh alert store from the verified primary journal using a compatible execution replay. Existing source identity checks still apply. The remediated projector does not automatically rewrite incident IDs or recycle a potentially gapped cursor.
+
+### Phase 8A.1 local read-only API 1.0.0
+
+All successful `GET /api/v1` responses carry `schema_version=1.0.0`, `scope=synthetic_research`, `observed_at_utc` and a provenance label. `system/status` reports the package version, environment and research-mode gates from validated settings through an explicit allowlist.
+
+`monitoring/status` identifies the SQLite alert projection, its last trusted contiguous sequence when present, the latest admission cutoff, age in seconds, the health state, reason codes and the evidence digest. A decision is `fresh` at an age from zero through 120 seconds. Older decisions are `stale`, negative age is `future_dated`, absence of a decision is `unavailable`, and a legacy cursor is `rebuild_required`. Stale, future, absent or legacy evidence and a pending execution fault recommend blocking new exposure. The report is advisory. `projection_lag_events` is null with `projection_lag_status=primary_head_unverified` because the reader cannot confirm the current primary journal head.
+
+`monitoring/alerts/active` sorts unresolved incidents by check. `monitoring/alerts/history` sorts lifecycle events by descending sequence. Both return allowlisted monitoring records, default to 50 items and accept `limit` from 1 to 100 and `offset` from 0 to 10,000. `next_offset` is null at the end of the accessible range. Each page reflects its own read, so concurrent projection updates can shift subsequent offsets.
+
+Errors return a fixed `error` code. Missing, unavailable and invalid stores respectively yield `alert_store_missing`, `alert_store_unavailable` and `alert_store_invalid` with HTTP 503. Invalid requests return HTTP 422 and untrusted access returns HTTP 403. The API never includes paths, settings, user input or raw provider payloads in these errors. This contract adds a new presentation layer with no SQLite migration. Supported legacy alert history can still be inspected even when projected readiness requires a rebuild.
+
+
+### Phase 8A.2 historical inspection API 1.0.0
+
+The new GET routes return `schema_version`, a UTC `observed_at_utc`, a provenance label and typed `data`. Phase 8A.1 envelopes remain as documented above. Paths in this table are relative to `/api/v1`.
+
+| Route | Evidence |
+| --- | --- |
+| `/warehouse/datasets` | Dataset versions, lifecycle, identity and recorded scope |
+| `/warehouse/datasets/{id}/{version}` and `/governance` under that version | Dataset identity, checked snapshot integrity, reference binding and catalog governance flags |
+| `/warehouse/datasets/{id}/{version}/manifests` and `/quarantine` | File digests and publication or quarantine counts without paths |
+| `/warehouse/datasets/{id}/{version}/candles` | One `instrument_id` and `timeframe` over inclusive close-time bounds `start` and `end` |
+| `/quality/datasets/{id}/{version}/reports` | Revision identities and expected digests |
+| `/quality/datasets/{id}/{version}/reports/{revision}` | Checksum-verified reconciliation metrics for the selected revision |
+| `/quality/datasets/{id}/{version}/reports/{revision}/missing-intervals`, `/invalid-records` and `/readiness` | Missing-interval categories, invalid-record counts, and per-purpose readiness and reason codes |
+| `/reference/calendar` | Calendar evidence by date over inclusive `start` and `end`, with optional timezone-aware `as_of` |
+| `/reference/corporate-actions` | Revision evidence for an `instrument_id` with ex-date bounds `start` and `end` |
+| `/reference/constituent-coverage` | Date gaps and recorded coverage windows for an `index_id` over `start` and `end`, with optional `as_of` |
+| `/reference/status` | Verification of an optional `snapshot_id` against the current reference repository |
+| `/ingestion/plans`, `/ingestion/plans/{plan_id}`, and `/ingestion/plans/{plan_id}/jobs` | Existing plan and job counts and statuses, with optional job `status` filtering |
+| `/ingestion/jobs/{job_id}` and `/ingestion/jobs/{job_id}/attempts` | Progress and sanitized attempt history with closed failure categories |
+
+Pages provide `limit`, `offset`, `next_offset` and `items`. Metadata pages default to 50 records and cap at 100. Candle pages default to 500 and cap at 2,000. The maximum offset is 10,000. Candle ranges are limited to 366 days and reference date ranges to 366 inclusive dates. Candles require a sealed snapshot and verify selected Parquet checksums. Inspection scans at most 64 files or 256 MB of Parquet per query, with a 256 MB DuckDB memory setting per connection. Candle OHLC and corporate-action cash amounts are decimal strings. Candle volume stays an integer or null.
+
+`synthetic` identifies synthetic fixture evidence. `diagnostic` includes unverified provenance and catalog-only inspection. `authoritative` identifies warehouse or reference evidence that satisfied its applicable identity, integrity, reference and governance checks. It confers no execution permission. Catalog flags and stored completeness are reported independently from current verification. Missing, out-of-date or incompatible readiness evidence stays `unverified`. Verified readiness requires an intact current warehouse snapshot, verified bound reference evidence, a matching persisted report and a passed existing purpose policy. Corporate action responses expose archival revisions with their availability clocks. Calendar and constituent responses apply evidence cutoffs. Quality revision indexes expose expected checksums; loading a revision verifies the report contents.
+
+Invalid inputs and exceeded candle query budgets return HTTP 422. Missing resource identities return HTTP 404. Missing, corrupt, incompatible and unavailable sources return sanitized HTTP 503 errors. A missing quality index lists no revisions; it cannot establish readiness. There is no database migration. The added internal candle offset defaults to zero for existing callers.
+
+### Phase 8A.3 research and model inspection API 1.0.0
+
+All new GET routes return `ResearchResponse[T]` (`schema_version="1.0.0"`, `observed_at_utc`, `provenance`, `scope`, `execution_allowed=false`, `data`). Paths below are relative to `/api/v1`.
+
+| Route | Evidence |
+| --- | --- |
+| `/backtests`, `/backtests/{run_id}` | Persisted run listing, strategy/config digests, dataset/reference/quality provenance, fingerprints and integrity status |
+| `/backtests/{run_id}/equity` | Streamed, checksum-verified equity snapshots with exact `Decimal` running peak, `drawdown_inr`, `drawdown_fraction` and explicit `unavailable` status for incomplete valuations (`limit <= 2000`) |
+| `/backtests/{run_id}/trades`, `/backtests/{run_id}/diagnostics` | Paginated fills, order counts, INR cost breakdown, execution realism and bounded protective-order diagnostics |
+| `/analytics/reports`, `/analytics/reports/{report_id}`, `/analytics/reports/{report_id}/benchmark` | Checksum-verified performance reports preserving `{status, value, reason}` for undefined/insufficient/unreliable metrics, benchmark comparisons, warnings and provenance |
+| `/research/experiments`, `/{experiment_id}`, `/{experiment_id}/trials`, `/{experiment_id}/pareto` | Optimization metadata, trial summaries and deterministic Pareto fronts over verified persisted reports (explicitly listing excluded trials) |
+| `/research/walk-forwards`, `/{walk_id}/folds`, `/{walk_id}/stability` | Walk-forward windows, frozen selections, parameter frequencies and persisted per-fold validation metrics |
+| `/models`, `/models/{model_id}`, `/models/{model_id}/verification` | Synthetic model metadata, lifecycle history, validation/test metrics, feature schema, holdout-withheld provenance and non-executing checksum verification (`artifact_deserialized=false`, `execution_tested=false`) |
+
+Metadata pages default to 50 items and cap at 100 (`offset <= 10,000`). Equity pages default to 500 and cap at 2,000 (`offset <= 1,000,000`), returning explicit `has_more`, `truncated`, `file_sha256_verified`, `content_digest_verified`, and `integrity_check` (`full_file_and_content_sha256` when the single page covers all rows, otherwise `file_sha256_only`). `BacktestRunListItem` permits `integrity_status: "corrupt"` with optional metadata fields so a single corrupt artifact does not break `/backtests` pagination; detail/series routes continue failing closed (`HTTP 503`). `/research/experiments/{id}/pareto` caps trials at `500` and `/research/walk-forwards/{id}/stability` caps folds at `200`, failing closed (`HTTP 422`) rather than returning partial computations. Heavy endpoints share a non-blocking concurrency limiter (`HTTP 503 server_busy`). `/research/walk-forwards/{id}/folds` derives envelope `scope` (`synthetic` vs `diagnostic`) from the persisted walk-forward record. All monetary and ratio `Decimal` fields serialize as strings. Missing resource IDs return HTTP 404, invalid IDs/pagination return HTTP 422, and missing, unconfigured, corrupt or incompatible sources return sanitized HTTP 503 errors without leaking filesystem paths or raw payloads.

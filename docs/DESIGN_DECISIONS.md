@@ -698,3 +698,16 @@ Keep operational verdicts in the primary committed decision receipt. Update aler
 ### ADR-083 — Advance alert projection only through a contiguous journal prefix
 
 A successful write at a higher sequence previously hid a failed earlier write from restart replay. Check the next expected primary journal sequence inside the same transaction that persists incident and outbox effects. Project verified non-decision records as cursor-only steps so recovery markers cannot create artificial gaps. A replay can retry a failed suffix without reconstructing or overwriting previously recorded alert actions. Keep the earlier projector's unproven watermark visible only as a rebuild requirement and retain primary journal custody rules.
+
+### ADR-084 — Serve local synthetic evidence through a read-only port
+
+Add optional FastAPI and Uvicorn behind the CLI and a typed application factory. Reuse the alert policies, stored contracts and SQLite reader. Separate the reader from the writer so an API service receives only read capabilities. Keep the API's allowed internal imports narrow and defer executable backtest exports until requested. This keeps application startup independent of replay, transport and model-loading modules while preserving existing public backtesting imports.
+
+Use bounded offset pagination, closed response schemas and fixed error codes. Reading a projection supports a decision-age indicator; a numeric lag requires a verified primary journal head. Same-host HTTP permits offline inspection without adding identity management, an operational database migration or an external service. Remote access and operator controls require separate review.
+
+
+### ADR-085 — Inspect historical data through existing-store readers
+
+Expose curated historical evidence through the existing loopback server. Extract reader capabilities from the catalog, warehouse, quality report store, reference repository and ingestion job store. Reuse existing domain schemas, query pruning, verification and readiness rules. Keep ingestion transport and mutation-capable constructors outside the API allowlist. A read cannot initialize or migrate a store. Ingestion payloads, path values, free-form errors and worker identities stay out of the response.
+
+Use capped requests, checksum-protected Parquet and report reads, and exact decimal output. A recorded label or a historical readiness assessment is insufficient for current authorization. Reverify the bound evidence for current readiness. Large or missing evidence can remain unverified until reviewed with the existing offline workflows. Data acquisition, external hosting, dashboards and operator controls remain separate.

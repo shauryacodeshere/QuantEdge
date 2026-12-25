@@ -1,19 +1,24 @@
 """Canonical logical digests shared by replay and downstream verification."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
 
-from quantedge.backtesting.contracts import (
-    BacktestReplayResult,
-    ReplayStateSnapshot,
-    ReproducibilityManifest,
-    SimulationDiagnostics,
-)
 from quantedge.backtesting.exceptions import BacktestDataError
-from quantedge.backtesting.orders import ExecutionReport
-from quantedge.portfolio.accounting import AccountingReport
-from quantedge.strategies import TradingSignal
+
+if TYPE_CHECKING:
+    from quantedge.backtesting.contracts import (
+        BacktestReplayResult,
+        ReplayStateSnapshot,
+        ReproducibilityManifest,
+        SimulationDiagnostics,
+    )
+    from quantedge.backtesting.orders import ExecutionReport
+    from quantedge.portfolio.accounting import AccountingReport
+    from quantedge.strategies import TradingSignal
 
 
 def canonical_bytes(payload: object) -> bytes:

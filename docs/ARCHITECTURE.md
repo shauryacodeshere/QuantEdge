@@ -29,6 +29,8 @@ flowchart TB
         MD["market_data (contracts, instrument registry, validation)"]
         ING["ingestion (provider ports & FYERS adapter)"]
         STO["storage (Parquet, DuckDB, future PostgreSQL)"]
+        QA["quality (reconciliation and readiness)"]
+        REF["reference_data (calendar and archived reference evidence)"]
     end
 
     subgraph AlphaResearch["Alpha & Research"]
@@ -48,7 +50,7 @@ flowchart TB
         BKT["backtesting (event-driven historical replay)"]
         EXE["execution (OMS, paper engine, broker ports)"]
         MON["monitoring (staleness, reconciliation, alerts)"]
-        API["api (future FastAPI for React dashboard)"]
+        API["api (optional loopback-only GET inspection)"]
     end
 
     MD --> CORE
@@ -84,10 +86,12 @@ flowchart TB
     MON --> RSK
     MON --> EXE
     MON --> PRT
-    API --> ANA
+    API --> CORE
     API --> MON
-    API --> PRT
-    API --> RSK
+    API --> STO
+    API --> QA
+    API --> REF
+    API -. SQLite inspection only .-> ING
 ```
 
 ### Module Responsibility & Boundary Matrix
@@ -109,7 +113,7 @@ flowchart TB
 | `execution` | Order state machine, paper simulator, broker adapters behind ports | `core`, `market_data`, `risk` (enforces `RiskDecision`) | `strategies`, `models` (must never bypass `risk`) |
 | `analytics` | Read-only returns, risk, exposure, cost and episode evaluation | `core`, `market_data`, `portfolio`, `backtesting` artifacts, `storage` path helpers | `execution` |
 | `monitoring` | Operational evidence evaluation, advisory exposure recommendations and durable synthetic alerts. Continuous collection and external delivery are future work. | `core`, `market_data` calendars, read-only `risk`, reconciliation and recovery contracts | `strategies`, order or halt mutation |
-| `api` | Future FastAPI REST/WebSocket layer for dashboard | `analytics`, `monitoring`, `portfolio`, `risk` (read/control services) | Bypassing `risk` or embedding strategy logic |
+| `api` | Loopback-only REST inspection of operational and historical data evidence | Validated `core` settings, monitoring and historical data reader capabilities and response contracts | Execution, broker submission, ingestion transport, model deserialization, and source-store writes |
 
 ---
 
@@ -468,3 +472,34 @@ Decision cutoffs order alert projection. The separate alert action clock may adv
 The independent Phase 6A.4 audit returned GO for Phase 6A.1–6A.3B with 719 offline tests and 39 focused tests passing, and zero Critical, High or Medium findings. Release preparation addressed the Low alert database hardlink finding using the journal and lease convention of single-link regular files. The separate alert database and SQLite sidecars are checked at startup and before opening the projection store.
 
 A heartbeat contradiction remains in the retained evidence until a pulse advances both the accepted anchor's sequence and event time, with the event no later than receipt. Identical retries do not make a pulse newer. Admission requires that replacement evidence to be verified, healthy, and fresh, and all other readiness and risk gates still apply. Invalid legacy projection cursors require a fresh alert store rebuilt from a verified primary journal using compatible replay. Preserve the old alert store for incident history.
+
+
+### Phase 8A.1 loopback inspection boundary
+
+The optional FastAPI factory takes validated research settings and the path of an existing synthetic alert projection. It returns a smaller set of typed status and alert responses through a read-only monitoring port. The CLI binds Uvicorn to a loopback address, disables proxy-header processing and WebSockets, and the application checks the peer, Host and browser Origin. This is a same-host trust boundary. Remote service authentication and deployment require a later review.
+
+The alert reader opens SQLite with `mode=ro` and `query_only`. SQLite may use WAL shared-memory coordination to read a current snapshot. The reader has no store creation, migration or lifecycle mutation capability. API advice describes projected evidence and has no authority over order admission, protective exits or operator actions. The isolated application import loads no execution runner, broker or ingestion transport, or model registry. [Response contracts](DATA_CONTRACTS.md#phase-8a1-local-read-only-api-100)
+
+
+
+### Phase 8A.2 historical inspection boundary
+
+The existing application factory adds GET routes for warehouse snapshots and candles, persisted quality revisions, archived reference records and ingestion operations. It uses storage, quality, reference and ingestion reader capabilities. API imports load local job contracts and SQLite readers without loading ingestion transport or orchestration adapters. Every source is chosen by validated startup configuration. HTTP requests supply typed identifiers and ranges only.
+
+Readers use SQLite `mode=ro`, `query_only`, a short timeout and existing-schema checks. WAL coordination may use SQLite sidecars. Store content, schemas and application lockfiles are unchanged. Report paths are confined to the expected revision tree; candle paths must match their catalog layout and checksums. DuckDB scans bounded local manifests in memory with one thread and disk spilling disabled. API response models expose selected identifiers, timestamps, hashes, status codes and metrics and exclude free-form provider, worker and filesystem evidence.
+
+The inspection API reports evidence scope and per-purpose readiness without permitting publication, ingestion or execution. Existing governance decides policy and permission. Readiness depends on checksummed artifacts bound to the currently verified dataset and reference snapshot. Real provider acquisition and validation continue separately. [Response contracts](DATA_CONTRACTS.md#phase-8a2-historical-inspection-api-100)
+
+### Phase 8A.3 research and model inspection boundary
+
+The loopback-only FastAPI app adds 18 GET routes covering persisted backtest runs, equity/drawdown history, trades/costs, execution/protection diagnostics, analytics reports and benchmarks, optimization experiments and Pareto fronts, walk-forward folds and parameter stability, and registered model metadata and opaque-checksum verification.
+
+New read-only capabilities (`BacktestRunReader`, `ReportReader`, `ExperimentRegistryReader`, `WalkRegistryReader`, `ModelRegistryReader`) open SQLite with `mode=ro`, `query_only`, and `trusted_schema=OFF` without directory creation, migrations, or advisory locks. `ModelRegistryReader` validates `selection.json`, `result.json`, and `model.pkl` byte limits and SHA-256 digests without importing `pickle`, `sklearn`, `joblib`, `trainer`, or `inference`. `api.app` loads research and reader modules lazily so app startup imports zero research, ML, execution-runner, or engine code. All routes are strictly GET-only and preserve exact `Decimal` string precision, explicit metric unavailability, synthetic vs. authoritative provenance, and holdout withholding. [Response contracts](DATA_CONTRACTS.md#phase-8a3-research-and-model-inspection-api-100)
+
+### Phase 8A.4 local read-only dashboard boundary
+
+The frontend under `dashboard/` is a standalone React 19 + TypeScript (strict) + Vite + TanStack Query + Tailwind CSS + Lightweight Charts application consuming all 42 `GET`-only endpoints via OpenAPI-generated TypeScript contracts (`dashboard/openapi.json` → `dashboard/src/api/schema.d.ts`). No backend business logic, analytics calculation, or execution/mutation control is duplicated or exposed in the UI.
+
+In development, the Vite proxy binds strictly to `127.0.0.1:5173`, forwards `/api` to `http://127.0.0.1:8000` (overridable via `QUANTEDGE_API_URL`, strictly validated by `dashboard/proxySecurity.ts` to allow only `http://` loopback targets `127.0.0.1`, `[::1]`, or `localhost` without credentials, paths, queries, or fragments), sets `changeOrigin: true`, `cors: false`, and `followRedirects: false`. A pre-proxy Vite middleware rejects foreign/malformed/`null` `Origin` headers, `Host`/`Origin` mismatches, invalid hosts, and cross-site/`same-site` Fetch Metadata (`Sec-Fetch-Site`) with HTTP `403` before forwarding; only validated exact-host same-origin calls strip `Origin` for FastAPI's `loopback_only` middleware. FastAPI also rejects `Sec-Fetch-Site` values outside `{"same-origin", "none"}`.
+
+Heavy read-only endpoints (`/candles`, dataset manifest verification, `/readiness`, `/equity`, `/pareto`, `/stability`, and `/models/{id}/verification`) share a non-blocking `HeavyOpLimiter` (`src/quantedge/api/admission.py`, default `max_concurrent=2`), failing fast with HTTP `503 {"error": "server_busy"}` on saturation so lightweight status/monitoring routes remain responsive. Model verification streams `model.pkl` in 64 KiB chunks without full-file buffering. Equity pagination supports `offset <= 1,000,000` using column-pruned running-peak scans and explicit `has_more`, `truncated`, and `integrity_check` metadata. Monetary and metric text values are formatted directly from exact JSON `Decimal` strings (`dashboard/src/lib/format.ts`); floating-point conversion (`toChartNumber`) is isolated strictly to chart coordinate plotting. ML artifact checksum verification is triggered only on explicit operator click (`enabled: false`, `staleTime: Infinity`) and never polled.

@@ -424,3 +424,97 @@ def iter_equity_history_parquet(
                 f"Equity history content digest mismatch: expected {expected_content_sha256}, "
                 f"got {actual_content_sha}."
             )
+
+
+def read_equity_history_page(
+    path: Path,
+    *,
+    offset: int,
+    limit: int,
+    expected_file_sha256: str,
+    expected_content_sha256: str,
+    expected_row_count: int,
+    batch_size: int = 4_096,
+) -> tuple[list[PortfolioEquitySnapshot], Decimal | None, int, bool]:
+    """Read a bounded page `[offset, offset+limit)` with column-pruned prior-peak tracking.
+
+    Always verifies full-file SHA-256, Arrow schema/completeness marker, and row count.
+    Verifies streaming `expected_content_sha256` when the requested slice covers all rows,
+    returning `(snapshots, prior_peak_equity, total_rows, content_digest_verified)`.
+    """
+    if offset < 0 or limit < 1:
+        raise ValueError("offset must be >= 0 and limit must be >= 1.")
+    if not path.is_file():
+        raise PortfolioReconciliationError(f"Equity history Parquet file missing: {path!r}.")
+    actual_sha = _sha256_file(path)
+    if actual_sha != expected_file_sha256:
+        raise PortfolioReconciliationError(
+            f"Equity history file SHA-256 mismatch for {path.name!r}: "
+            f"expected {expected_file_sha256}, got {actual_sha}."
+        )
+
+    pf = pq.ParquetFile(path)
+    if not pf.schema_arrow.equals(EQUITY_HISTORY_ARROW_SCHEMA) or (
+        pf.schema_arrow.metadata != EQUITY_HISTORY_ARROW_SCHEMA.metadata
+    ):
+        raise PortfolioReconciliationError(
+            "Unexpected equity history schema or completeness marker."
+        )
+    total_rows = int(pf.metadata.num_rows)
+    if total_rows != expected_row_count:
+        raise PortfolioReconciliationError(
+            f"Equity history row count mismatch: expected {expected_row_count}, got {total_rows}."
+        )
+
+    # Column-pruned peak scan strictly for rows before `offset` (zero full-row decode).
+    prior_peak: Decimal | None = None
+    if offset > 0 and total_rows > 0:
+        seen = 0
+        for rb in pf.iter_batches(
+            batch_size=batch_size, columns=["total_equity", "valuation_complete"]
+        ):
+            remaining = offset - seen
+            if remaining <= 0:
+                break
+            take = min(rb.num_rows, remaining)
+            eq_vals = rb.column(0).slice(0, take).to_pylist()
+            ok_vals = rb.column(1).slice(0, take).to_pylist()
+            for eq, ok in zip(eq_vals, ok_vals, strict=True):
+                if eq is not None and ok and (prior_peak is None or eq > prior_peak):
+                    prior_peak = eq
+            seen += take
+
+    # Decode only the overlapping batches for `[offset, offset + limit)`.
+    end = offset + limit
+    verify_content = offset == 0 and end >= total_rows
+    content_hasher = hashlib.sha256() if verify_content else None
+    out: list[PortfolioEquitySnapshot] = []
+    if offset < total_rows:
+        row_cursor = 0
+        prev_seq = offset
+        prev_ts: datetime | None = None
+        for rb in pf.iter_batches(batch_size=batch_size):
+            batch_end = row_cursor + rb.num_rows
+            if batch_end <= offset:
+                row_cursor = batch_end
+                continue
+            if row_cursor >= end:
+                break
+            slice_start = max(0, offset - row_cursor)
+            slice_len = min(rb.num_rows, end - row_cursor) - slice_start
+            sliced = rb.slice(slice_start, slice_len)
+            decoded, prev_seq, prev_ts = _decode_batch(sliced, prev_seq=prev_seq, prev_ts=prev_ts)
+            if content_hasher is not None:
+                for snap in decoded:
+                    content_hasher.update(canonical_equity_snapshot_bytes(snap))
+            out.extend(decoded)
+            row_cursor = batch_end
+
+    if verify_content and content_hasher is not None:
+        actual_content_sha = content_hasher.hexdigest()
+        if actual_content_sha != expected_content_sha256:
+            raise PortfolioReconciliationError(
+                f"Equity history content digest mismatch: expected {expected_content_sha256}, "
+                f"got {actual_content_sha}."
+            )
+    return out, prior_peak, total_rows, verify_content

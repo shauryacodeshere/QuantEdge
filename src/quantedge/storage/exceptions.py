@@ -31,3 +31,7 @@ class WarehouseCorruptionError(StorageError):
 
 class WarehouseQueryError(StorageError):
     """Raised when an analytical query is ambiguous, unsafe, or invalid."""
+
+
+class WarehouseQueryLimitError(WarehouseQueryError):
+    """An inspection request exceeds the bounded query profile."""
